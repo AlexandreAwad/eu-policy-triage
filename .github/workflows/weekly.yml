@@ -32,6 +32,16 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Install Claude Code (only when the subscription token is set)
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            npm install -g @anthropic-ai/claude-code
+            claude --version
+          else
+            echo "No CLAUDE_CODE_OAUTH_TOKEN secret: skipping."
+          fi
       - name: Fetch
         env:
           PYTHONPATH: src
@@ -40,11 +50,14 @@ jobs:
         if: ${{ github.event_name == 'schedule' || inputs.mode == 'run' }}
         env:
           PYTHONPATH: src
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          # Optional paid upgrade: set repo variable TRIAGE_PROVIDER=anthropic and secret ANTHROPIC_API_KEY
-          TRIAGE_PROVIDER: ${{ vars.TRIAGE_PROVIDER || 'gemini' }}
-          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
+          # Provider is picked from whichever secret exists: CLAUDE_CODE_OAUTH_TOKEN (Claude Pro/Max
+          # subscription) > ANTHROPIC_API_KEY (pay per token) > GEMINI_API_KEY (free tier).
+          # Repo variable TRIAGE_PROVIDER (claude-code | anthropic | gemini) forces one.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TRIAGE_PROVIDER: ${{ vars.TRIAGE_PROVIDER }}
+          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
         run: |
           python -m triage.cli classify ${{ inputs.limit && format('--limit {0}', inputs.limit) || '' }}
           python -m triage.cli brief

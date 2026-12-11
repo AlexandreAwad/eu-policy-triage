@@ -29,7 +29,7 @@ The client is fictional: **SecureCo**, a mid-size EU cybersecurity vendor (NIS2,
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 export PYTHONPATH=src
-export GEMINI_API_KEY=...               # free key from Google AI Studio; or see .env.example for Claude
+export CLAUDE_CODE_OAUTH_TOKEN=...      # from `claude setup-token`; or ANTHROPIC_API_KEY / GEMINI_API_KEY, see .env.example
 
 python -m triage.cli fetch              # free: no LLM calls
 python -m triage.cli classify --limit 10
@@ -40,7 +40,17 @@ python -m pytest -q
 ```
 
 ## Automation
-`.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It runs on the **free Gemini API tier** (repo secret `GEMINI_API_KEY`), so it costs nothing. Calls are paced to stay inside the free per-minute limits. If the daily free quota runs out, it stops cleanly and the next run picks up the remaining items. To switch to Claude, set the repo variable `TRIAGE_PROVIDER=anthropic` and add the secret `ANTHROPIC_API_KEY`.
+`.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It picks the model provider from whichever repo secret exists:
+
+| Secret | Provider | Cost |
+| - | - | - |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude Opus 5.5 through the Claude Code CLI, billed to a Claude Pro/Max subscription | Included in the plan, counts against its usage limits |
+| `ANTHROPIC_API_KEY` | Claude Opus 5.5 through the Anthropic API | Pay per token |
+| `GEMINI_API_KEY` | Gemini free tier | Free, rate limited |
+
+With the subscription token, documents are classified 10 per call to save plan usage. If a usage limit is hit (Claude) or the daily free quota runs out (Gemini), the job stops cleanly and the next run picks up the remaining items. Set the repo variable `TRIAGE_PROVIDER` to force a provider.
+
+**Setting up the subscription token:** install Claude Code locally, run `claude setup-token`, approve in the browser, and copy the printed token (valid one year) into a repo secret named `CLAUDE_CODE_OAUTH_TOKEN` (Settings > Secrets and variables > Actions).
 
 ## Results
 _To be filled after the first labelled evaluation: baseline vs improved prompt, error analysis._
@@ -49,7 +59,7 @@ _To be filled after the first labelled evaluation: baseline vs improved prompt, 
 - **Weekly, not real-time.** This matches how PA teams plan. The trade-off: a consultation that opens and closes within one week can be missed. Mid-week alerts are the first item on the roadmap (PRD §8).
 - **Recall over precision.** A missed consultation costs far more than a false alarm that an analyst dismisses in seconds.
 - **Official sources by default.** Traceability is the product. Every line in the brief points to the primary document.
-- **Free model first.** The MVP runs at zero cost on Gemini's free tier. The evaluation shows whether a paid model would be worth it, so that becomes a measured decision rather than a guess.
+- **No per-token spend.** The weekly run uses an existing Claude subscription (or Gemini's free tier), so it costs nothing extra. The evaluation shows whether a paid API model would be worth it, so that becomes a measured decision rather than a guess.
 - **Flat files, not a database.** `data/*.jsonl` is committed, so every verdict can be audited in git history.
 
 ## License

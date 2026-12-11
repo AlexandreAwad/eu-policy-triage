@@ -166,3 +166,45 @@ def test_gemini_backend_daily_quota_raises():
     sess = FakeSession([FakeResp(429, headers={"retry-after": "40000"})])
     with pytest.raises(QuotaExhausted):
         GeminiBackend("sys", token="t", session=sess, min_interval=0)("x")
+
+
+def test_pick_provider_prefers_subscription_then_api_then_gemini():
+    from triage.classifier import pick_provider
+    assert pick_provider({"CLAUDE_CODE_OAUTH_TOKEN": "t", "ANTHROPIC_API_KEY": "k"}) == "claude-code"
+    assert pick_provider({"ANTHROPIC_API_KEY": "k"}) == "anthropic"
+    assert pick_provider({}) == "gemini"
+    assert pick_provider({"TRIAGE_PROVIDER": "gemini", "CLAUDE_CODE_OAUTH_TOKEN": "t"}) == "gemini"
+
+
+class FakeRun:
+    def __init__(self, payload):
+        self.payload, self.calls = payload, []
+
+    def __call__(self, cmd, input, env, **kw):
+        import json
+        self.calls.append((cmd, input, env))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(self.payload), stderr="")
+
+
+def test_claude_code_backend_batches_and_maps_ids(monkeypatch):
+    from triage.classifier import ClaudeCodeBackend
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "should-not-leak")
+    run = FakeRun({"is_error": False, "structured_output": {"verdicts": [
+        {"id": 2, "relevant": False, "urgency": "monitor", "reason": "Fisheries."},
+        {"id": 1, "relevant": True, "urgency": "act_now", "reason": "CRA reporting."},
+        {"id": 9, "relevant": True, "urgency": "monitor", "reason": "Out of range."},
+    ]}})
+    clf = Classifier({"name": "SecureCo"}, backend=ClaudeCodeBackend("sys", run=run, batch_size=5))
+    assert clf.batch_size == 5
+    v = clf.classify_many([item(title="CRA"), item(title="Fish", external_id="2")], date(2026, 12, 11))
+    assert v[0].urgency == Urgency.act_now and v[1].urgency == Urgency.none
+    cmd, prompt, env = run.calls[0]
+    assert "--json-schema" in cmd and "### Document 2" in prompt and "Fish" in prompt
+    assert "ANTHROPIC_API_KEY" not in env  # subscription is billed, not the API key
+
+
+def test_claude_code_backend_usage_limit_is_quota():
+    from triage.classifier import ClaudeCodeBackend
+    run = FakeRun({"is_error": True, "result": "You've hit your usage limit · resets 3pm"})
+    with pytest.raises(QuotaExhausted):
+        ClaudeCodeBackend("sys", run=run)("x")
