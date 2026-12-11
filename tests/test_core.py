@@ -115,7 +115,7 @@ class FakeSession:
     def __init__(self, responses):
         self.responses, self.bodies = list(responses), []
 
-    def post(self, url, json, headers, timeout):
+    def post(self, url, json, headers, timeout, allow_redirects=True):
         self.bodies.append(json)
         return self.responses.pop(0)
 

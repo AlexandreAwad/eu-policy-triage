@@ -7,6 +7,7 @@ from datetime import date
 
 import time
 
+import requests
 import yaml
 
 from .models import Item, Urgency, Verdict
@@ -70,9 +71,18 @@ class GitHubModelsBackend:
         self.token = token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_MODELS_TOKEN")
         if not self.token:
             raise RuntimeError("GITHUB_TOKEN is not set (in Actions, add `permissions: models: read`).")
-        import requests
-
         self.http = session or requests.Session()
+
+    def _post(self, body: dict, headers: dict):
+        """POST, re-POSTing on redirects (requests would turn a redirected POST into a GET)."""
+        url = self.URL
+        for _ in range(3):
+            r = self.http.post(url, json=body, headers=headers, timeout=90, allow_redirects=False)
+            if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                url = requests.compat.urljoin(url, r.headers["location"])
+                continue
+            return r
+        return r
 
     def __call__(self, user: str) -> Verdict | None:
         body = {
@@ -85,9 +95,9 @@ class GitHubModelsBackend:
             },
         }
         headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
-                   "Content-Type": "application/json"}
+                   "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"}
         for attempt in range(4):
-            r = self.http.post(self.URL, json=body, headers=headers, timeout=90)
+            r = self._post(body, headers)
             if r.status_code != 429:
                 break
             wait = int(r.headers.get("retry-after", "0") or 0)
