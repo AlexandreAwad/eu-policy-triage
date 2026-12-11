@@ -18,7 +18,7 @@ official EU sources ──► fetch ──► allowlist check ──► dedupe �
 |---|---|
 | **Fetch** | New items from EUR-Lex (Commission proposals and communications, via the Publications Office SPARQL endpoint), Have Your Say (consultations and calls for evidence, with closing dates), and the European Parliament Open Data API (legislative procedures updated this week). |
 | **Allowlist** | Every item URL must be on an approved domain for its tier (`config/sources.yaml`). Official = EU institutions (`*.europa.eu`). Non-official outlets can only be added deliberately as `secondary`, and the brief labels them. |
-| **Classify** | One structured LLM call per item, returning `relevant`, `urgency` (`act_now` / `this_month` / `monitor`) and a one-sentence `reason`. The prompt tells the model to prefer recall: when unsure, it flags the item as *monitor*. |
+| **Classify** | A structured LLM verdict for each item (batched 10 items per call on the Claude subscription), returning `relevant`, `urgency` (`act_now` / `this_month` / `monitor`) and a one-sentence `reason`. The prompt tells the model to prefer recall: when unsure, it flags the item as *monitor*. |
 | **Brief** | `briefs/YYYY-Www.md`: relevant items grouped by urgency, deadlines first, each linked to its source, plus a source-health section so a broken feed is visible, not silent. |
 | **Evaluate** | `eval/labels.csv` holds hand labels. The label sheet hides the model's answer to avoid anchoring bias. `eval` reports recall, precision and urgency agreement. |
 
@@ -50,7 +50,7 @@ python -m pytest -q
 
 With the subscription token, documents are classified 10 per call to save plan usage. If a usage limit is hit (Claude) or the daily free quota runs out (Gemini), the job stops cleanly and the next run picks up the remaining items. Set the repo variable `TRIAGE_PROVIDER` to force a provider.
 
-**Setting up the subscription token:** install Claude Code locally, run `claude setup-token`, approve in the browser, and copy the printed token (valid one year) into a repo secret named `CLAUDE_CODE_OAUTH_TOKEN` (Settings > Secrets and variables > Actions).
+**Setting up the subscription token:** install Claude Code locally, run `claude setup-token`, approve in the browser, and copy the printed token (valid one year) into a repo secret named `CLAUDE_CODE_OAUTH_TOKEN` (Settings > Secrets and variables > Actions), or with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`. Treat the token like a password: keep it only in that encrypted secret or in your local `.env` (which is gitignored), never in a committed file, an issue or a chat. GitHub masks it in the Actions logs. If it ever leaks, run `claude setup-token` again and overwrite the secret.
 
 ## Results
 _To be filled after the first labelled evaluation: baseline vs improved prompt, error analysis._
