@@ -28,9 +28,8 @@ The client is fictional: **SecureCo**, a mid-size EU cybersecurity vendor (NIS2,
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env            # add your ANTHROPIC_API_KEY (the file is gitignored)
-export $(grep -v '^#' .env | xargs)
 export PYTHONPATH=src
+export GITHUB_TOKEN=$(gh auth token)    # free GitHub Models; or see .env.example for Claude
 
 python -m triage.cli fetch              # free: no LLM calls
 python -m triage.cli classify --limit 10
@@ -41,7 +40,7 @@ python -m pytest -q
 ```
 
 ## Automation
-`.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It needs the repo secret `ANTHROPIC_API_KEY`.
+`.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It runs on the **free GitHub Models tier** through the workflow's own `GITHUB_TOKEN`, so there are no keys and no cost. If the daily free quota runs out, it stops cleanly and the next run picks up the remaining items. To switch to Claude, set the repo variable `TRIAGE_PROVIDER=anthropic` and add the secret `ANTHROPIC_API_KEY`.
 
 ## Results
 _To be filled after the first labelled evaluation: baseline vs improved prompt, error analysis._
@@ -50,6 +49,7 @@ _To be filled after the first labelled evaluation: baseline vs improved prompt, 
 - **Weekly, not real-time.** This matches how PA teams plan. The trade-off: a consultation that opens and closes within one week can be missed. Mid-week alerts are the first item on the roadmap (PRD §8).
 - **Recall over precision.** A missed consultation costs far more than a false alarm that an analyst dismisses in seconds.
 - **Official sources by default.** Traceability is the product. Every line in the brief points to the primary document.
+- **Free model first.** The MVP runs at zero cost on GitHub Models. The evaluation shows whether a paid model would be worth it, so that becomes a measured decision rather than a guess.
 - **Flat files, not a database.** `data/*.jsonl` is committed, so every verdict can be audited in git history.
 
 ## License

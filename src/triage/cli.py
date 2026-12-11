@@ -1,7 +1,7 @@
 """Command line entry point.
 
   python -m triage.cli fetch          # pull new items from allowlisted official sources
-  python -m triage.cli classify       # LLM verdicts for items that have none (needs ANTHROPIC_API_KEY)
+  python -m triage.cli classify       # LLM verdicts for items that have none (free GitHub Models by default)
   python -m triage.cli brief          # write briefs/YYYY-Www.md
   python -m triage.cli run            # fetch + classify + brief (what the weekly job runs)
   python -m triage.cli label-sheet    # add new items to eval/labels.csv for hand labelling
@@ -56,7 +56,7 @@ def cmd_fetch(today: date) -> dict:
 
 
 def cmd_classify(today: date, limit: int | None = None) -> int:
-    from .classifier import PROMPT_VERSION, Classifier, verdict_row
+    from .classifier import PROMPT_VERSION, Classifier, QuotaExhausted, verdict_row
 
     items = store.load_items()
     verdicts = store.load_verdicts()
@@ -67,7 +67,11 @@ def cmd_classify(today: date, limit: int | None = None) -> int:
     clf = Classifier(_yaml("client_profile.yaml"))
     rows = []
     for n, it in enumerate(todo, 1):
-        v = clf.classify(it, today)
+        try:
+            v = clf.classify(it, today)
+        except QuotaExhausted as e:
+            log.warning("%s. Stopping after %d items; the rest will be classified next run.", e, n - 1)
+            break
         if v is None:
             continue
         rows.append(verdict_row(it, v, today))

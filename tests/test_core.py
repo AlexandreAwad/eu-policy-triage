@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 from triage.allowlist import filter_items, host_allowed
 from triage.brief import render
-from triage.classifier import Classifier
+import pytest
+
+from triage.classifier import Classifier, GitHubModelsBackend, QuotaExhausted
 from triage.evaluate import score
 from triage.models import Item, Urgency, Verdict
 from triage.sources import eurlex, have_your_say, rss
@@ -79,25 +81,56 @@ def test_brief_orders_by_urgency():
     assert "deadline 2026-12-15" in md and "Source health" in md
 
 
-class FakeClient:
-    def __init__(self, verdict, stop="end_turn"):
-        self.calls = []
-        self.beta = SimpleNamespace(messages=SimpleNamespace(parse=self._parse))
-        self.verdict, self.stop = verdict, stop
+class FakeBackend:
+    def __init__(self, verdict):
+        self.verdict, self.calls = verdict, []
 
-    def _parse(self, **kw):
-        self.calls.append(kw)
-        return SimpleNamespace(stop_reason=self.stop, parsed_output=self.verdict)
+    def __call__(self, user):
+        self.calls.append(user)
+        return self.verdict
 
 
 def test_classifier_forces_none_urgency_when_irrelevant():
-    fake = FakeClient(Verdict(relevant=False, urgency=Urgency.monitor, reason="Fisheries."))
-    v = Classifier({"name": "SecureCo"}, client=fake).classify(item(), date(2026, 12, 11))
+    fake = FakeBackend(Verdict(relevant=False, urgency=Urgency.monitor, reason="Fisheries."))
+    v = Classifier({"name": "SecureCo"}, backend=fake).classify(item(title="Fish quotas"), date(2026, 12, 11))
     assert v.urgency == Urgency.none
-    call = fake.calls[0]
-    assert call["output_format"] is Verdict and "SecureCo" in call["system"][0]["text"]
+    assert "Fish quotas" in fake.calls[0]
 
 
-def test_classifier_refusal_returns_none():
-    fake = FakeClient(None, stop="refusal")
-    assert Classifier({"name": "X"}, client=fake).classify(item(), date(2026, 12, 11)) is None
+def test_classifier_no_verdict_returns_none():
+    assert Classifier({"name": "X"}, backend=FakeBackend(None)).classify(item(), date(2026, 12, 11)) is None
+
+
+class FakeResp:
+    def __init__(self, status, payload=None, headers=None):
+        self.status_code, self._p, self.headers = status, payload, headers or {}
+
+    def json(self):
+        return self._p
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses, self.bodies = list(responses), []
+
+    def post(self, url, json, headers, timeout):
+        self.bodies.append(json)
+        return self.responses.pop(0)
+
+
+def test_github_models_backend_parses_json_schema_output():
+    content = '{"relevant": true, "urgency": "act_now", "reason": "CRA consultation closes soon."}'
+    sess = FakeSession([FakeResp(200, {"choices": [{"message": {"content": content}}]})])
+    v = GitHubModelsBackend("sys", token="t", session=sess)("user text")
+    assert v.relevant and v.urgency == Urgency.act_now
+    assert sess.bodies[0]["response_format"]["json_schema"]["strict"] is True
+
+
+def test_github_models_backend_daily_quota_raises():
+    sess = FakeSession([FakeResp(429, headers={"retry-after": "40000"})])
+    with pytest.raises(QuotaExhausted):
+        GitHubModelsBackend("sys", token="t", session=sess)("x")

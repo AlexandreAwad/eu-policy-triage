@@ -5,15 +5,17 @@ import logging
 import os
 from datetime import date
 
-import anthropic
+import time
+
 import yaml
 
 from .models import Item, Urgency, Verdict
 
 log = logging.getLogger(__name__)
 
-MODEL = os.environ.get("TRIAGE_MODEL", "claude-opus-5-5")
-EFFORT = os.environ.get("TRIAGE_EFFORT", "low")
+PROVIDER = os.environ.get("TRIAGE_PROVIDER", "github")  # "github" (free) or "anthropic" (paid)
+MODEL = os.environ.get("TRIAGE_MODEL") or ("claude-opus-5-5" if PROVIDER == "anthropic" else "openai/gpt-4.1-mini")
+EFFORT = os.environ.get("TRIAGE_EFFORT", "low")  # Anthropic only
 PROMPT_VERSION = "v1"
 
 SYSTEM_TEMPLATE = """You are a public affairs analyst triaging EU policy documents for one client.
@@ -54,27 +56,103 @@ def render_item(item: Item, today: date) -> str:
     return "\n".join(lines)
 
 
-class Classifier:
-    def __init__(self, profile: dict, client: anthropic.Anthropic | None = None):
-        self.client = client or anthropic.Anthropic()
-        self.system = [{"type": "text", "text": build_system(profile), "cache_control": {"type": "ephemeral"}}]
+class QuotaExhausted(RuntimeError):
+    """Free-tier daily quota used up: stop cleanly, the next run continues."""
 
-    def classify(self, item: Item, today: date) -> Verdict | None:
+
+class GitHubModelsBackend:
+    """Free tier of GitHub Models, called with the workflow's GITHUB_TOKEN (permission models: read)."""
+
+    URL = "https://models.github.ai/inference/chat/completions"
+
+    def __init__(self, system: str, token: str | None = None, session=None):
+        self.system = system
+        self.token = token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_MODELS_TOKEN")
+        if not self.token:
+            raise RuntimeError("GITHUB_TOKEN is not set (in Actions, add `permissions: models: read`).")
+        import requests
+
+        self.http = session or requests.Session()
+
+    def __call__(self, user: str) -> Verdict | None:
+        body = {
+            "model": MODEL,
+            "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": user}],
+            "temperature": 0,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "verdict", "strict": True, "schema": VERDICT_SCHEMA},
+            },
+        }
+        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
+                   "Content-Type": "application/json"}
+        for attempt in range(4):
+            r = self.http.post(self.URL, json=body, headers=headers, timeout=90)
+            if r.status_code != 429:
+                break
+            wait = int(r.headers.get("retry-after", "0") or 0)
+            if wait > 120 or attempt == 3:  # daily quota, not a burst limit
+                raise QuotaExhausted(f"GitHub Models rate limit (retry-after={wait}s)")
+            time.sleep(max(wait, 10))
+        r.raise_for_status()
+        text = r.json()["choices"][0]["message"].get("content") or ""
+        try:
+            return Verdict.model_validate_json(text)
+        except ValueError:
+            log.warning("Unparseable model output: %r", text[:200])
+            return None
+
+
+class AnthropicBackend:
+    """Paid option: Claude via the Anthropic API (needs ANTHROPIC_API_KEY)."""
+
+    def __init__(self, system: str, client=None):
+        import anthropic
+
+        self.client = client or anthropic.Anthropic()
+        self.system = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+
+    def __call__(self, user: str) -> Verdict | None:
         resp = self.client.beta.messages.parse(
             model=MODEL,
             max_tokens=2000,
             system=self.system,
-            messages=[{"role": "user", "content": render_item(item, today)}],
+            messages=[{"role": "user", "content": user}],
             output_format=Verdict,
             output_config={"effort": EFFORT},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
         )
         if resp.stop_reason == "refusal":
-            log.warning("Model declined item %s", item.uid)
             return None
-        v = resp.parsed_output
-        if v is not None and not v.relevant:
+        return resp.parsed_output
+
+
+VERDICT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "relevant": {"type": "boolean"},
+        "urgency": {"type": "string", "enum": [u.value for u in Urgency]},
+        "reason": {"type": "string"},
+    },
+    "required": ["relevant", "urgency", "reason"],
+    "additionalProperties": False,
+}
+
+
+class Classifier:
+    def __init__(self, profile: dict, backend=None):
+        system = build_system(profile)
+        if backend is None:
+            backend = AnthropicBackend(system) if PROVIDER == "anthropic" else GitHubModelsBackend(system)
+        self.backend = backend
+
+    def classify(self, item: Item, today: date) -> Verdict | None:
+        v = self.backend(render_item(item, today))
+        if v is None:
+            log.warning("No verdict for item %s", item.uid)
+            return None
+        if not v.relevant:
             v.urgency = Urgency.none
         return v
 
@@ -85,8 +163,8 @@ def verdict_row(item: Item, v: Verdict, today: date) -> dict:
         "relevant": v.relevant,
         "urgency": v.urgency.value,
         "reason": v.reason,
+        "provider": PROVIDER,
         "model": MODEL,
-        "effort": EFFORT,
         "prompt_version": PROMPT_VERSION,
         "classified_on": today.isoformat(),
     }
