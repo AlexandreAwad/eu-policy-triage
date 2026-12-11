@@ -1,19 +1,26 @@
-"""Compare agent verdicts with hand labels (eval/labels.csv)."""
+"""Compare agent verdicts with hand labels (eval/labels.xlsx, or eval/labels.csv)."""
 from __future__ import annotations
 
 import csv
 from collections import Counter
 from pathlib import Path
 
-LABELS = Path("eval/labels.csv")
+LABELS = Path("eval/labels.xlsx")
+LABELS_CSV = Path("eval/labels.csv")
 
 
-def load_labels(path: Path = LABELS) -> dict[str, dict]:
+def load_labels(path: Path | None = None) -> dict[str, dict]:
+    path = path or (LABELS if LABELS.exists() else LABELS_CSV)
     if not path.exists():
         return {}
-    with path.open(encoding="utf-8") as f:
-        rows = [r for r in csv.DictReader(f) if (r.get("label_relevant") or "").strip()]
-    return {r["uid"]: r for r in rows}
+    if path.suffix == ".xlsx":
+        from .labelsheet import read
+
+        rows = read(path)
+    else:
+        with path.open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+    return {r["uid"]: r for r in rows if (r.get("label_relevant") or "").strip()}
 
 
 def _truthy(s: str) -> bool:

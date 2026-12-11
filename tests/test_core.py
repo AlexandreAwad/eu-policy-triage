@@ -208,3 +208,21 @@ def test_claude_code_backend_usage_limit_is_quota():
     run = FakeRun({"is_error": True, "result": "You've hit your usage limit · resets 3pm"})
     with pytest.raises(QuotaExhausted):
         ClaudeCodeBackend("sys", run=run)("x")
+
+
+def test_label_sample_is_blind_balanced_and_reproducible(tmp_path):
+    from triage.labelsheet import read, sample, write
+    from triage.models import Item
+
+    items = {}
+    for src in ["eurlex_preparatory", "have_your_say", "ep_procedures"]:
+        for i in range(40):
+            it = Item(src, src, "official", f"{src}{i}", f"{'Cyber' if i % 4 == 0 else 'Fish'} item {i}", "https://x.europa.eu")
+            items[it.uid] = it
+    a = sample(items, set(items), 30, seed=1)
+    assert [x.uid for x in a] == [x.uid for x in sample(items, set(items), 30, seed=1)]
+    assert len(a) == 30 and {x.source_id for x in a} == {"eurlex_preparatory", "have_your_say", "ep_procedures"}
+    path = tmp_path / "labels.xlsx"
+    write(path, a)
+    rows = read(path)
+    assert len(rows) == 30 and "relevant" not in rows[0] and all(not r["label_relevant"] for r in rows)

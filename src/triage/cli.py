@@ -4,13 +4,12 @@
   python -m triage.cli classify       # LLM verdicts for items that have none (Claude subscription, Anthropic API or free Gemini tier)
   python -m triage.cli brief          # write briefs/YYYY-Www.md
   python -m triage.cli run            # fetch + classify + brief (what the weekly job runs)
-  python -m triage.cli label-sheet    # add new items to eval/labels.csv for hand labelling
+  python -m triage.cli label-sheet --sample 100   # blind sheet eval/labels.xlsx for hand labelling
   python -m triage.cli eval           # precision / recall against your labels
 """
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import logging
 import sys
@@ -33,9 +32,9 @@ def _yaml(name: str) -> dict:
     return yaml.safe_load((CONFIG / name).read_text(encoding="utf-8"))
 
 
-def cmd_fetch(today: date) -> dict:
+def cmd_fetch(today: date, lookback_days: int | None = None) -> dict:
     cfg = _yaml("sources.yaml")
-    since = today - timedelta(days=int(cfg.get("lookback_days", 7)))
+    since = today - timedelta(days=lookback_days or int(cfg.get("lookback_days", 7)))
     items, status = fetch_all(cfg["sources"], since)
     items, dropped = filter_items(items, cfg["allowed_domains"])
     seen = store.seen_uids()
@@ -105,33 +104,27 @@ def cmd_brief(today: date) -> Path:
     return path
 
 
-FIELDS = ["uid", "source_id", "published", "title", "url", "label_relevant", "label_urgency", "notes"]
+def cmd_label_sheet(n: int, seed: int) -> int:
+    """Write a blind, stratified sample of classified items to eval/labels.xlsx.
+    The agent's verdict is deliberately NOT shown, so labels are not anchored on it.
+    Refuses to overwrite a sheet that already has labels."""
+    from . import labelsheet
 
-
-def cmd_label_sheet() -> int:
-    """Append unlabelled items to the CSV. The agent's verdict is deliberately NOT shown,
-    so the labels are not anchored on the model's answer."""
-    existing: list[dict] = []
-    if LABELS.exists():
-        with LABELS.open(encoding="utf-8") as f:
-            existing = list(csv.DictReader(f))
-    have = {r["uid"] for r in existing}
-    added = [{"uid": it.uid, "source_id": it.source_id, "published": it.published or "", "title": it.title,
-              "url": it.url, "label_relevant": "", "label_urgency": "", "notes": ""}
-             for uid, it in store.load_items().items() if uid not in have]
+    if LABELS.exists() and load_labels(LABELS):
+        sys.exit(f"{LABELS} already has labels; move it away first if you really want a new sample.")
+    items = store.load_items()
+    eligible = set(store.load_verdicts())  # eval can only score items the agent has classified
+    rows = labelsheet.sample(items, eligible & set(items), n, seed)
     LABELS.parent.mkdir(exist_ok=True)
-    with LABELS.open("w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        w.writeheader()
-        w.writerows(existing + added)
-    log.info("Added %d rows to %s", len(added), LABELS)
-    return len(added)
+    labelsheet.write(LABELS, rows)
+    log.info("Wrote %d rows to %s", len(rows), LABELS)
+    return len(rows)
 
 
 def cmd_eval(today: date) -> dict:
     labels = load_labels()
     if not labels:
-        sys.exit("No labelled rows in eval/labels.csv yet. Run `label-sheet` and fill label_relevant (yes/no).")
+        sys.exit(f"No labelled rows in {LABELS} yet. Fill label_relevant (yes/no) on the 'Label here' sheet.")
     result = score(labels, store.load_verdicts())
     out = Path("eval/results") / f"{today.isoformat()}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -149,20 +142,23 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("command", choices=["fetch", "classify", "brief", "run", "label-sheet", "eval"])
     p.add_argument("--date", help="Override today's date (YYYY-MM-DD), for backfills and tests")
     p.add_argument("--limit", type=int, help="Classify at most N items (cost control while testing)")
+    p.add_argument("--lookback-days", type=int, help="fetch: look back N days instead of sources.yaml (backfills)")
+    p.add_argument("--sample", type=int, default=100, help="label-sheet: number of items to sample")
+    p.add_argument("--seed", type=int, default=42, help="label-sheet: random seed, for a reproducible sample")
     a = p.parse_args(argv)
     today = date.fromisoformat(a.date) if a.date else date.today()
     if a.command == "fetch":
-        cmd_fetch(today)
+        cmd_fetch(today, a.lookback_days)
     elif a.command == "classify":
         cmd_classify(today, a.limit)
     elif a.command == "brief":
         cmd_brief(today)
     elif a.command == "run":
-        cmd_fetch(today)
+        cmd_fetch(today, a.lookback_days)
         cmd_classify(today, a.limit)
         cmd_brief(today)
     elif a.command == "label-sheet":
-        cmd_label_sheet()
+        cmd_label_sheet(a.sample, a.seed)
     elif a.command == "eval":
         cmd_eval(today)
 
