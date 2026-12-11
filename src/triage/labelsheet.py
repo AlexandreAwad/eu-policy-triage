@@ -55,6 +55,8 @@ GUIDE = [
      "this_month = matters within about a month. monitor = relevant but no near deadline.", False),
     ("", False),
     ("After labelling (PowerShell, in the repo folder)", True),
+    ("git pull   (gets the agent's verdicts, which stay hidden until now)", False),
+    ("pip install -r requirements.txt   (once; adds openpyxl to read this file)", False),
     ("$env:PYTHONPATH = 'src'", False),
     ("python -m triage.cli eval", False),
     ("It prints recall, precision and urgency agreement and saves eval/results/<date>.json "
