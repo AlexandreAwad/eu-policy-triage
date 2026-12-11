@@ -94,8 +94,13 @@ class GitHubModelsBackend:
             if wait > 120 or attempt == 3:  # daily quota, not a burst limit
                 raise QuotaExhausted(f"GitHub Models rate limit (retry-after={wait}s)")
             time.sleep(max(wait, 10))
-        r.raise_for_status()
-        text = r.json()["choices"][0]["message"].get("content") or ""
+        try:
+            payload = r.json()
+        except ValueError:
+            payload = None
+        if r.status_code >= 400 or not isinstance(payload, dict) or "choices" not in payload:
+            raise RuntimeError(f"GitHub Models HTTP {r.status_code}: {r.text[:300]!r}")
+        text = payload["choices"][0]["message"].get("content") or ""
         try:
             return Verdict.model_validate_json(text)
         except ValueError:

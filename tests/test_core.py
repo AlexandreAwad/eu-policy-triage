@@ -105,12 +105,10 @@ class FakeResp:
     def __init__(self, status, payload=None, headers=None):
         self.status_code, self._p, self.headers = status, payload, headers or {}
 
+    text = ""
+
     def json(self):
         return self._p
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise RuntimeError(self.status_code)
 
 
 class FakeSession:
