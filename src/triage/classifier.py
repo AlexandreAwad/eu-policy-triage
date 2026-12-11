@@ -1,11 +1,13 @@
 """LLM relevance + urgency classification, one structured call per item."""
 from __future__ import annotations
 
+import json
 import logging
 import os
-from datetime import date
-
+import shutil
+import subprocess
 import time
+from datetime import date
 
 import requests
 import yaml
@@ -14,11 +16,29 @@ from .models import Item, Urgency, Verdict
 
 log = logging.getLogger(__name__)
 
-PROVIDER = os.environ.get("TRIAGE_PROVIDER") or "gemini"  # "gemini" (free tier) or "anthropic" (paid)
-DEFAULT_MODELS = {"gemini": "gemini-flash-latest", "anthropic": "claude-opus-5-5"}
+
+
+def pick_provider(env=os.environ) -> str:
+    """TRIAGE_PROVIDER wins. Otherwise use whichever credential is present:
+    Claude subscription token > Anthropic API key > free Gemini tier."""
+    if env.get("TRIAGE_PROVIDER"):
+        return env["TRIAGE_PROVIDER"]
+    if env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return "claude-code"
+    if env.get("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    return "gemini"
+
+
+# "claude-code" = Claude Pro/Max subscription through the Claude Code CLI (needs CLAUDE_CODE_OAUTH_TOKEN)
+# "anthropic"   = pay-per-token Anthropic API (needs ANTHROPIC_API_KEY)
+# "gemini"      = Google Gemini free tier (needs GEMINI_API_KEY)
+PROVIDER = pick_provider()
+DEFAULT_MODELS = {"gemini": "gemini-flash-latest", "anthropic": "claude-opus-5-5", "claude-code": "claude-opus-5-5"}
 MODEL = os.environ.get("TRIAGE_MODEL") or DEFAULT_MODELS.get(PROVIDER, "")
 MIN_INTERVAL = float(os.environ.get("TRIAGE_MIN_INTERVAL", "6"))  # seconds between calls, to respect free-tier RPM
-EFFORT = os.environ.get("TRIAGE_EFFORT", "low")  # Anthropic only
+EFFORT = os.environ.get("TRIAGE_EFFORT", "low")  # Claude providers only
+BATCH = int(os.environ.get("TRIAGE_BATCH", "10"))  # items per call, claude-code only
 PROMPT_VERSION = "v1"
 
 SYSTEM_TEMPLATE = """You are a public affairs analyst triaging EU policy documents for one client.
@@ -147,6 +167,66 @@ class AnthropicBackend:
         return resp.parsed_output
 
 
+class ClaudeCodeBackend:
+    """Claude through the Claude Code CLI in print mode, billed to a Claude Pro/Max subscription
+    (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token` in CI; locally a normal `claude` login also works). The subscription token only works
+    through Claude Code, not through the Anthropic API SDK, hence the CLI.
+
+    Classifies several items per call: each CLI run has fixed overhead, and fewer calls use less
+    of the plan's usage limits."""
+
+    BATCH_RULES = """
+You will receive several numbered documents. Judge each one independently, using the rules above.
+Return exactly one verdict per document, with "id" set to the document's number."""
+
+    def __init__(self, system: str, run=None, batch_size: int = BATCH, timeout: int = 600):
+        self.system = system + self.BATCH_RULES
+        self.batch_size = max(1, batch_size)
+        self.timeout = timeout
+        self.run = run or subprocess.run
+        if run is None and not shutil.which("claude"):
+            raise RuntimeError("Claude Code CLI not found (npm install -g @anthropic-ai/claude-code).")
+
+    def _env(self) -> dict:
+        env = dict(os.environ)
+        # In print mode an API key outranks the subscription token, so drop it to bill the subscription.
+        for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+            env.pop(k, None)
+        return env
+
+    def batch(self, users: list[str]) -> list[Verdict | None]:
+        prompt = "\n\n".join(f"### Document {n}\n{u}" for n, u in enumerate(users, 1))
+        cmd = ["claude", "-p", "--output-format", "json",
+               "--json-schema", json.dumps(BATCH_SCHEMA),
+               "--system-prompt", self.system,
+               "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+               "--no-session-persistence", "--max-turns", "5",
+               "--model", MODEL, "--effort", EFFORT]
+        proc = self.run(cmd, input=prompt, capture_output=True, text=True, timeout=self.timeout, env=self._env())
+        try:
+            data = json.loads(proc.stdout or "")
+        except ValueError:
+            raise RuntimeError(f"claude CLI exit {proc.returncode}: {(proc.stderr or proc.stdout or '')[:300]!r}")
+        out = data.get("structured_output")
+        if data.get("is_error") or not isinstance(out, dict):
+            msg = str(data.get("result") or data.get("subtype") or "")[:300]
+            if data.get("api_error_status") == 429 or "limit" in msg.lower():
+                raise QuotaExhausted(f"Claude subscription usage limit reached: {msg}")
+            raise RuntimeError(f"claude CLI returned no verdicts: {msg!r}")
+        verdicts: list[Verdict | None] = [None] * len(users)
+        for row in out.get("verdicts", []):
+            n = row.pop("id", None)
+            if isinstance(n, int) and 1 <= n <= len(users):
+                try:
+                    verdicts[n - 1] = Verdict.model_validate(row)
+                except ValueError:
+                    log.warning("Bad verdict for document %s: %r", n, row)
+        return verdicts
+
+    def __call__(self, user: str) -> Verdict | None:
+        return self.batch([user])[0]
+
+
 VERDICT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -159,21 +239,54 @@ VERDICT_SCHEMA = {
 }
 
 
+BATCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}, **VERDICT_SCHEMA["properties"]},
+                "required": ["id", *VERDICT_SCHEMA["required"]],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["verdicts"],
+    "additionalProperties": False,
+}
+
+BACKENDS = {"anthropic": AnthropicBackend, "claude-code": ClaudeCodeBackend, "gemini": GeminiBackend}
+
+
 class Classifier:
     def __init__(self, profile: dict, backend=None):
         system = build_system(profile)
         if backend is None:
-            backend = AnthropicBackend(system) if PROVIDER == "anthropic" else GeminiBackend(system)
+            if PROVIDER not in BACKENDS:
+                raise RuntimeError(f"Unknown TRIAGE_PROVIDER {PROVIDER!r}; use one of {sorted(BACKENDS)}")
+            backend = BACKENDS[PROVIDER](system)
         self.backend = backend
+        self.batch_size = getattr(backend, "batch_size", 1)
 
-    def classify(self, item: Item, today: date) -> Verdict | None:
-        v = self.backend(render_item(item, today))
+    @staticmethod
+    def _finish(item: Item, v: Verdict | None) -> Verdict | None:
         if v is None:
             log.warning("No verdict for item %s", item.uid)
             return None
         if not v.relevant:
             v.urgency = Urgency.none
         return v
+
+    def classify(self, item: Item, today: date) -> Verdict | None:
+        return self._finish(item, self.backend(render_item(item, today)))
+
+    def classify_many(self, items: list[Item], today: date) -> list[Verdict | None]:
+        if hasattr(self.backend, "batch"):
+            raw = self.backend.batch([render_item(it, today) for it in items])
+        else:
+            raw = [self.backend(render_item(it, today)) for it in items]
+        return [self._finish(it, v) for it, v in zip(items, raw)]
 
 
 def verdict_row(item: Item, v: Verdict, today: date) -> dict:

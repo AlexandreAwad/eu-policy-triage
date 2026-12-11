@@ -1,7 +1,7 @@
 """Command line entry point.
 
   python -m triage.cli fetch          # pull new items from allowlisted official sources
-  python -m triage.cli classify       # LLM verdicts for items that have none (free Gemini tier by default)
+  python -m triage.cli classify       # LLM verdicts for items that have none (Claude subscription, Anthropic API or free Gemini tier)
   python -m triage.cli brief          # write briefs/YYYY-Www.md
   python -m triage.cli run            # fetch + classify + brief (what the weekly job runs)
   python -m triage.cli label-sheet    # add new items to eval/labels.csv for hand labelling
@@ -65,22 +65,26 @@ def cmd_classify(today: date, limit: int | None = None) -> int:
     if limit:
         todo = todo[:limit]
     clf = Classifier(_yaml("client_profile.yaml"))
-    rows = []
-    for n, it in enumerate(todo, 1):
+    rows, done, unsaved = [], 0, 0
+    step = clf.batch_size
+    for start in range(0, len(todo), step):
+        chunk = todo[start:start + step]
         try:
-            v = clf.classify(it, today)
+            verdicts = clf.classify_many(chunk, today)
         except QuotaExhausted as e:
-            log.warning("%s. Stopping after %d items; the rest will be classified next run.", e, n - 1)
+            log.warning("%s. Stopping after %d items; the rest will be classified next run.", e, done)
             break
-        if v is None:
-            continue
-        rows.append(verdict_row(it, v, today))
-        if n % 10 == 0:
+        done += len(chunk)
+        for it, v in zip(chunk, verdicts):
+            if v is not None:
+                rows.append(verdict_row(it, v, today))
+        unsaved += len(chunk)
+        if unsaved >= 10:
             store.save_verdicts(rows)
-            rows = []
-            log.info("Classified %d/%d", n, len(todo))
+            rows, unsaved = [], 0
+            log.info("Classified %d/%d", done, len(todo))
     store.save_verdicts(rows)
-    log.info("Classified %d items", len(todo))
+    log.info("Classified %d of %d items", done, len(todo))
     return len(todo)
 
 
