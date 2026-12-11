@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-11",
+  "since": "2026-12-04",
+  "sources": {
+    "eurlex_preparatory": "ok: 15 items",
+    "have_your_say": "ok: 0 items",
+    "ep_procedures": "error: HTTPError: 500 Server Error: Internal Server Error for url: https://data.europarl.europa.eu/api/v2/procedures/feed?format=application%2Fld%2Bjson&timeframe=one-week"
+  },
+  "fetched": 15,
+  "dropped_not_allowlisted": 0,
+  "new": 15
+}
