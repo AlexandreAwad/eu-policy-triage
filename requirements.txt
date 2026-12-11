@@ -1,0 +1,5 @@
+anthropic>=2.20,<3
+pydantic>=2.7,<3
+PyYAML>=6,<7
+requests>=2.31,<3
+feedparser>=6,<7

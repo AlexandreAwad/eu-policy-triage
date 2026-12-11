@@ -1,6 +1,6 @@
 # PRD: EU Policy Triage
 
-**Author:** Alexandre Awad · **Status:** Draft v0.1 · **Last updated:** 2026-12-11
+**Author:** Alexandre Awad · **Status:** Draft v0.2 · **Last updated:** 2026-12-11
 
 ## 1. Problem
 Public affairs (PA) analysts have to spot early, while there is still time to influence it, any EU legislative or policy activity that affects their organisation. Every week the EU institutions publish a large volume of proposals, amendments, consultations, committee agendas and votes. Most of it is irrelevant to any given organisation. Today an analyst skims it by hand to find the handful of items that matter. That work is slow and repetitive, and it fails silently: a missed consultation is an opportunity lost for good.
@@ -16,7 +16,8 @@ Public affairs (PA) analysts have to spot early, while there is still time to in
 
 **In scope**
 - One fictional client profile, defined in a config file.
-- Sources: EUR-Lex (Commission proposals and legislative acts), the EP Legislative Observatory (OEIL procedure updates), and Commission "Have Your Say" consultations.
+- Sources: EUR-Lex (Commission proposals and communications), European Parliament legislative procedures (Open Data API, linked to the Legislative Observatory), and Commission "Have Your Say" consultations.
+- **Source policy: official or vetted sources only.** Every item URL must match an allowlist (`config/sources.yaml`). The default is EU institutions and agencies (`*.europa.eu`). A non-official outlet can only be added deliberately as a `secondary` source, and the brief labels it as one.
 - One automated run a week (Friday morning, GitHub Actions) that fetches the week's new items.
 - For each item, an LLM classification: **relevant (yes/no)**, **urgency (act now / this month / monitor)** and a **one-sentence reason**, with a link to the source.
 - Output: a Markdown weekly brief committed to the repo, relevant items first, sorted by urgency.

@@ -1,0 +1,23 @@
+# Fictional client used for the MVP. Edit this file to retarget the agent.
+name: SecureCo
+description: >
+  Mid-size European cybersecurity company (about 400 employees, HQ in Spain,
+  customers across the EU). Sells network-detection software and managed
+  security services to private companies and public administrations. Its
+  detection products use machine-learning models.
+policy_interests:
+  - NIS2 Directive: implementation, implementing acts, national transposition guidance
+  - Cyber Resilience Act (CRA): product requirements, vulnerability reporting, standards, delegated acts
+  - AI Act: high-risk classification, guidelines and codes of practice relevant to security / detection AI
+  - EU cybersecurity certification (Cybersecurity Act, EUCC, EUCS cloud scheme)
+  - Public procurement of IT and security services; digital sovereignty requirements
+  - Data rules that affect security operations (GDPR enforcement, Data Act, incident data sharing)
+  - EU funding for cybersecurity (Digital Europe Programme, Cyber Solidarity Act)
+not_interested_in: >
+  Agriculture, fisheries, transport safety, health products, financial-services
+  prudential rules (unless they create ICT-risk / DORA obligations for suppliers),
+  and anything without a plausible link to cybersecurity, digital products, AI or IT procurement.
+urgency_guide:
+  act_now: An open consultation, call for evidence, vote or deadline within the next 14 days that directly concerns an interest above.
+  this_month: Relevant procedural step (proposal adopted, committee report, trilogue, implementing act draft) where input is possible in the coming weeks.
+  monitor: Relevant but early-stage, informational, or no action window yet.

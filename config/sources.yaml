@@ -1,0 +1,40 @@
+# Only sources listed here are fetched, and every item URL must match an
+# allowed domain for its tier. Anything else is dropped and logged.
+allowed_domains:
+  official:          # EU institutions and agencies
+    - europa.eu      # covers ec.europa.eu, eur-lex.europa.eu, europarl.europa.eu, enisa.europa.eu, consilium.europa.eu ...
+  secondary: []      # vetted non-official outlets; add deliberately (e.g. euractiv.com) and they will be labelled as such
+
+lookback_days: 7
+
+sources:
+  - id: eurlex_preparatory
+    name: EUR-Lex – Commission proposals and communications (COM/JOIN)
+    type: eurlex_sparql
+    tier: official
+    enabled: true
+    endpoint: https://publications.europa.eu/webapi/rdf/sparql
+
+  - id: have_your_say
+    name: European Commission – Have Your Say (consultations and calls for evidence)
+    type: have_your_say
+    tier: official
+    enabled: true
+    endpoint: https://ec.europa.eu/info/law/better-regulation/brpapi/searchInitiatives
+    max_pages: 5
+
+  - id: ep_procedures
+    name: European Parliament – Legislative procedures (Open Data API)
+    type: ep_procedures
+    tier: official
+    enabled: true
+    endpoint: https://data.europarl.europa.eu/api/v2
+    max_details: 60
+
+  # Generic RSS/Atom example. Must point to an allowed domain.
+  - id: enisa_news
+    name: ENISA – News
+    type: rss
+    tier: official
+    enabled: false   # enable after confirming the feed URL
+    url: https://www.enisa.europa.eu/news/rss

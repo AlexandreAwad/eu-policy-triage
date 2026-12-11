@@ -1,0 +1,65 @@
+name: Weekly brief
+
+on:
+  schedule:
+    - cron: "0 7 * * 5"   # Fridays 07:00 UTC (08:00 CET)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run = fetch + classify + brief; fetch-only = check sources without LLM cost"
+        type: choice
+        options: [run, fetch-only]
+        default: run
+      limit:
+        description: "Classify at most N items (blank = all)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: weekly-brief
+  cancel-in-progress: false
+
+jobs:
+  brief:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch
+        env:
+          PYTHONPATH: src
+        run: python -m triage.cli fetch
+      - name: Classify and write brief
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'run' }}
+        env:
+          PYTHONPATH: src
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::ANTHROPIC_API_KEY secret is not set (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          python -m triage.cli classify ${{ inputs.limit && format('--limit {0}', inputs.limit) || '' }}
+          python -m triage.cli brief
+      - name: Summary
+        if: always()
+        run: |
+          echo '### Fetch report' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat data/last_fetch.json >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo '{}' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit results
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data briefs
+          git diff --cached --quiet || git commit -m "Weekly run $(date -u +%Y-%m-%d)"
+          git push
