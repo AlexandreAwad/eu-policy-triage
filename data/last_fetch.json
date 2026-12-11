@@ -1,12 +1,12 @@
 {
   "date": "2026-12-11",
-  "since": "2026-12-04",
+  "since": "2026-11-11",
   "sources": {
-    "eurlex_preparatory": "ok: 15 items",
-    "have_your_say": "ok: 35 items",
-    "ep_procedures": "error: HTTPError: 429 Client Error: Too Many Requests for url: https://data.europarl.europa.eu/api/v2/documents/A-10-2026-0341?format=application%2Fld%2Bjson&language=en"
+    "eurlex_preparatory": "ok: 67 items",
+    "have_your_say": "ok: 37 items",
+    "ep_procedures": "ok: 214 items"
   },
-  "fetched": 50,
+  "fetched": 318,
   "dropped_not_allowlisted": 0,
-  "new": 35
+  "new": 269
 }
