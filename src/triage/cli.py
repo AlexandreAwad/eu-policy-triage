@@ -1,7 +1,7 @@
 """Command line entry point.
 
   python -m triage.cli fetch          # pull new items from allowlisted official sources
-  python -m triage.cli classify       # LLM verdicts for items that have none (free GitHub Models by default)
+  python -m triage.cli classify       # LLM verdicts for items that have none (free Gemini tier by default)
   python -m triage.cli brief          # write briefs/YYYY-Www.md
   python -m triage.cli run            # fetch + classify + brief (what the weekly job runs)
   python -m triage.cli label-sheet    # add new items to eval/labels.csv for hand labelling

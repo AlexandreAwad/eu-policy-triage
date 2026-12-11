@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: write
-  models: read   # free GitHub Models inference via GITHUB_TOKEN
 
 concurrency:
   group: weekly-brief
@@ -41,9 +40,9 @@ jobs:
         if: ${{ github.event_name == 'schedule' || inputs.mode == 'run' }}
         env:
           PYTHONPATH: src
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           # Optional paid upgrade: set repo variable TRIAGE_PROVIDER=anthropic and secret ANTHROPIC_API_KEY
-          TRIAGE_PROVIDER: ${{ vars.TRIAGE_PROVIDER || 'github' }}
+          TRIAGE_PROVIDER: ${{ vars.TRIAGE_PROVIDER || 'gemini' }}
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |

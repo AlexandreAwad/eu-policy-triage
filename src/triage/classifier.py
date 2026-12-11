@@ -14,8 +14,10 @@ from .models import Item, Urgency, Verdict
 
 log = logging.getLogger(__name__)
 
-PROVIDER = os.environ.get("TRIAGE_PROVIDER", "github")  # "github" (free) or "anthropic" (paid)
-MODEL = os.environ.get("TRIAGE_MODEL") or ("claude-opus-5-5" if PROVIDER == "anthropic" else "openai/gpt-4.1-mini")
+PROVIDER = os.environ.get("TRIAGE_PROVIDER") or "gemini"  # "gemini" (free tier) or "anthropic" (paid)
+DEFAULT_MODELS = {"gemini": "gemini-flash-latest", "anthropic": "claude-opus-5-5"}
+MODEL = os.environ.get("TRIAGE_MODEL") or DEFAULT_MODELS.get(PROVIDER, "")
+MIN_INTERVAL = float(os.environ.get("TRIAGE_MIN_INTERVAL", "6"))  # seconds between calls, to respect free-tier RPM
 EFFORT = os.environ.get("TRIAGE_EFFORT", "low")  # Anthropic only
 PROMPT_VERSION = "v1"
 
@@ -61,17 +63,18 @@ class QuotaExhausted(RuntimeError):
     """Free-tier daily quota used up: stop cleanly, the next run continues."""
 
 
-class GitHubModelsBackend:
-    """Free tier of GitHub Models, called with the workflow's GITHUB_TOKEN (permission models: read)."""
+class GeminiBackend:
+    """Google Gemini free tier through its OpenAI-compatible endpoint (needs GEMINI_API_KEY)."""
 
-    URL = "https://models.github.ai/inference/chat/completions"
+    URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
-    def __init__(self, system: str, token: str | None = None, session=None):
+    def __init__(self, system: str, token: str | None = None, session=None, min_interval: float = MIN_INTERVAL):
         self.system = system
-        self.token = token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_MODELS_TOKEN")
+        self.token = token or os.environ.get("GEMINI_API_KEY")
         if not self.token:
-            raise RuntimeError("GITHUB_TOKEN is not set (in Actions, add `permissions: models: read`).")
+            raise RuntimeError("GEMINI_API_KEY is not set (repo Settings > Secrets and variables > Actions).")
         self.http = session or requests.Session()
+        self.min_interval, self._last = min_interval, 0.0
 
     def _post(self, body: dict, headers: dict):
         """POST, re-POSTing on redirects (requests would turn a redirected POST into a GET)."""
@@ -94,22 +97,23 @@ class GitHubModelsBackend:
                 "json_schema": {"name": "verdict", "strict": True, "schema": VERDICT_SCHEMA},
             },
         }
-        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
-                   "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
         for attempt in range(4):
+            time.sleep(max(0.0, self.min_interval - (time.monotonic() - self._last)))
             r = self._post(body, headers)
+            self._last = time.monotonic()
             if r.status_code != 429:
                 break
-            wait = int(r.headers.get("retry-after", "0") or 0)
-            if wait > 120 or attempt == 3:  # daily quota, not a burst limit
-                raise QuotaExhausted(f"GitHub Models rate limit (retry-after={wait}s)")
-            time.sleep(max(wait, 10))
+            wait = int(float(r.headers.get("retry-after", "0") or 0))
+            if wait > 120 or attempt == 3:  # daily quota, not a per-minute burst
+                raise QuotaExhausted(f"Gemini free-tier quota reached (retry-after={wait}s)")
+            time.sleep(max(wait, 30))
         try:
             payload = r.json()
         except ValueError:
             payload = None
         if r.status_code >= 400 or not isinstance(payload, dict) or "choices" not in payload:
-            raise RuntimeError(f"GitHub Models HTTP {r.status_code}: {r.text[:300]!r}")
+            raise RuntimeError(f"Gemini HTTP {r.status_code}: {r.text[:300]!r}")
         text = payload["choices"][0]["message"].get("content") or ""
         try:
             return Verdict.model_validate_json(text)
@@ -159,7 +163,7 @@ class Classifier:
     def __init__(self, profile: dict, backend=None):
         system = build_system(profile)
         if backend is None:
-            backend = AnthropicBackend(system) if PROVIDER == "anthropic" else GitHubModelsBackend(system)
+            backend = AnthropicBackend(system) if PROVIDER == "anthropic" else GeminiBackend(system)
         self.backend = backend
 
     def classify(self, item: Item, today: date) -> Verdict | None:

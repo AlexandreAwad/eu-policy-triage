@@ -7,7 +7,7 @@ from triage.allowlist import filter_items, host_allowed
 from triage.brief import render
 import pytest
 
-from triage.classifier import Classifier, GitHubModelsBackend, QuotaExhausted
+from triage.classifier import Classifier, GeminiBackend, QuotaExhausted
 from triage.evaluate import score
 from triage.models import Item, Urgency, Verdict
 from triage.sources import eurlex, have_your_say, rss
@@ -120,15 +120,15 @@ class FakeSession:
         return self.responses.pop(0)
 
 
-def test_github_models_backend_parses_json_schema_output():
+def test_gemini_backend_parses_json_schema_output():
     content = '{"relevant": true, "urgency": "act_now", "reason": "CRA consultation closes soon."}'
     sess = FakeSession([FakeResp(200, {"choices": [{"message": {"content": content}}]})])
-    v = GitHubModelsBackend("sys", token="t", session=sess)("user text")
+    v = GeminiBackend("sys", token="t", session=sess, min_interval=0)("user text")
     assert v.relevant and v.urgency == Urgency.act_now
     assert sess.bodies[0]["response_format"]["json_schema"]["strict"] is True
 
 
-def test_github_models_backend_daily_quota_raises():
+def test_gemini_backend_daily_quota_raises():
     sess = FakeSession([FakeResp(429, headers={"retry-after": "40000"})])
     with pytest.raises(QuotaExhausted):
-        GitHubModelsBackend("sys", token="t", session=sess)("x")
+        GeminiBackend("sys", token="t", session=sess, min_interval=0)("x")
