@@ -24,12 +24,13 @@ sources:
     max_pages: 5
 
   - id: ep_procedures
-    name: European Parliament – Legislative procedures (Open Data API)
+    name: European Parliament – Legislative documents (Open Data API)
     type: ep_procedures
     tier: official
     enabled: true
     endpoint: https://data.europarl.europa.eu/api/v2
-    max_details: 60
+    max_pages: 6       # documents feed pages of 500
+    max_details: 800   # detail calls, highest-signal document types first
 
   # Generic RSS/Atom example. Must point to an allowed domain.
   - id: enisa_news
