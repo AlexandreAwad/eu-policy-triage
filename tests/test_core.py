@@ -10,7 +10,7 @@ import pytest
 from triage.classifier import Classifier, GeminiBackend, QuotaExhausted
 from triage.evaluate import score
 from triage.models import Item, Urgency, Verdict
-from triage.sources import eurlex, have_your_say, rss
+from triage.sources import ep_procedures, eurlex, have_your_say, rss
 
 SRC = {"id": "s", "name": "Test source", "tier": "official"}
 SINCE = date(2026, 12, 4)
@@ -40,17 +40,51 @@ def test_eurlex_parse_dedupes_and_types():
 
 
 def test_have_your_say_keeps_open_and_new():
-    payload = {"_embedded": {"initiativeResultDtoes": [
-        {"id": 1, "shortTitle": "Open consultation", "currentStatuses": [
-            {"receivingFeedbackStatus": "OPEN", "feedbackStartDate": "2026/11/01 00:00:00",
-             "feedbackEndDate": "2026/12/20 23:59:59", "stage": "PUBLIC_CONSULTATION"}]},
-        {"id": 2, "shortTitle": "Old closed", "currentStatuses": [
+    # Shape as returned by brpapi/searchInitiatives (checked live, Dec 2026).
+    payload = {"initiativeResultDtoPage": {"totalPages": 1, "content": [
+        {"id": 20097.0, "shortTitle": "Open consultation", "foreseenActType": "PROP_REG",
+         "currentStatuses": [{"frontEndStage": "PLANNING_WORKFLOW", "receivingFeedbackStatus": "OPEN",
+                              "feedbackStartDate": "2026/11/01 00:00:00",
+                              "feedbackEndDate": "2026/12/20 23:59:59", "isCurrent": True}],
+         "topics": [{"code": "DIGIT", "label": "Digital economy and society"}]},
+        {"id": 2.0, "shortTitle": "Planned this week", "currentStatuses": [
+            {"frontEndStage": "INIT_PLANNED", "receivingFeedbackStatus": "DISABLED",
+             "feedbackStartDate": "2026/12/09 10:00:00", "feedbackEndDate": None, "isCurrent": True}]},
+        {"id": 3.0, "shortTitle": "Old closed", "currentStatuses": [
             {"receivingFeedbackStatus": "CLOSED", "feedbackStartDate": "2025/01/01 00:00:00"}]},
+        {"id": 4.0, "shortTitle": "No status block"},
     ]}}
     items = have_your_say.parse(payload, SRC, SINCE)
-    assert len(items) == 1
-    assert items[0].deadline == "2026-12-20"
-    assert "1_en" in items[0].url
+    assert [i.title for i in items] == ["Open consultation", "Planned this week"]
+    assert items[0].deadline == "2026-12-20" and items[1].deadline is None
+    assert items[0].url.endswith("/initiatives/20097_en")  # float id normalised
+    assert items[0].doc_type == "Have Your Say – call for evidence (PROP_REG)"
+    assert items[0].extra["topics"] == "Digital economy and society"
+
+
+def test_ep_feed_keeps_signal_types_only():
+    feed = {"data": [
+        {"identifier": "A-10-2026-0306", "work_type": "def/ep-document-types/REPORT_PLENARY"},
+        {"identifier": "A-10-2026-0306-AM-001-001", "work_type": "def/ep-document-types/AMENDMENT_LIST"},
+        {"identifier": "E-10-2026-001234", "work_type": "def/ep-document-types/QUESTION_WRITTEN"},
+        {"identifier": "A-10-2026-0306", "work_type": "def/ep-document-types/REPORT_PLENARY"},
+    ]}
+    assert ep_procedures.parse_feed(feed) == [("A-10-2026-0306", "REPORT_PLENARY")]
+
+
+def test_ep_detail_links_procedure_or_document():
+    # Shape as returned by api/v2/documents/{id}?language=en (checked live, Dec 2026).
+    def detail(ident, alt):
+        return {"id": f"eli/dl/doc/{ident}", "work_type": "def/ep-document-types/REPORT_PLENARY",
+                "document_date": "2026-12-08", "title_dcterms": {"en": "REPORT on  something"},
+                "is_realized_by": [{"language": "http://publications.europa.eu/resource/authority/language/ENG",
+                                    "title": {"en": "REPORT on something"}, "title_alternative": {"en": alt}}]}
+    a = ep_procedures.parse_detail(detail("A-10-2026-0321", "REPORT - x - (11309/2026 - 2026/0182R(NLE)) - AFET"), SRC)
+    assert a.title == "REPORT on something" and a.published == "2026-12-08"
+    assert a.url.endswith("reference=2026/0182R(NLE)") and a.extra["procedure"] == "2026/0182R(NLE)"
+    assert a.doc_type == "European Parliament – committee report tabled for plenary"
+    b = ep_procedures.parse_detail(detail("ENVI-AG-798526", "PROVISIONAL AGREEMENT - Subject: x"), SRC)
+    assert b.url == "https://www.europarl.europa.eu/doceo/document/ENVI-AG-798526_EN.html"
 
 
 def test_rss_parse_filters_old():
