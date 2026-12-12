@@ -1,8 +1,8 @@
 # EU Policy Triage
 
-An LLM agent that reads the week's official EU policy output and tells one public affairs client **what matters, how urgently, and why**, with every claim linked to its source. Its accuracy is **measured against hand labels**, not assumed.
+An LLM agent that reads the week's official EU policy output and tells each public affairs client **what matters, how urgently, and why**, with every claim linked to its source. Its accuracy is **measured against hand labels**, not assumed.
 
-> Status: MVP in progress. Product spec: [docs/PRD.md](docs/PRD.md).
+> Status: working MVP, runs weekly. Product spec: [docs/PRD.md](docs/PRD.md).
 
 ## Why
 Public affairs teams have to catch EU proposals, consultations and procedural steps while there is still time to influence them. Most of what Brussels publishes in a week is irrelevant to any one organisation, so analysts lose hours sorting it. This project tests one question: **can an LLM do that first pass reliably enough to trust, and how would we know?**
@@ -16,11 +16,11 @@ client PDF ──► drafted profile ──► human review ──► config/cli
 
 | Step | What happens |
 |---|---|
-| **Fetch** | New items from EUR-Lex (Commission proposals and communications, via the Publications Office SPARQL endpoint), Have Your Say (consultations and calls for evidence, with closing dates), and the European Parliament Open Data API (legislative procedures updated this week). |
+| **Fetch** | New items from EUR-Lex (Commission proposals and communications, via the Publications Office SPARQL endpoint), Have Your Say (consultations and calls for evidence, with closing dates), and the European Parliament Open Data API (reports, opinions, trilogue agreements, adopted texts and motions for resolutions published this week). |
 | **Allowlist** | Every item URL must be on an approved domain for its tier (`config/sources.yaml`). Official = EU institutions (`*.europa.eu`). Non-official outlets can only be added deliberately as `secondary`, and the brief labels them. |
 | **Document text** | A bounded excerpt of each document (default 4,000 characters, about 1,000 tokens), cached in `data/texts.jsonl`: for Commission proposals, the start of the **Explanatory Memorandum** (the Commission's own summary of what the act does and why); for Have Your Say, the initiative's official summary; for Parliament documents, the opening of the text. Titles alone hide too much: a proposal titled "amending Regulation (EU) 2018/858 ... economic security" turns out to require that connected cars cannot be remote-controlled from outside the EU. |
 | **Dedupe** | Parliament tables one motion for a resolution per political group on the same topic, then a joint one. They are grouped, classified once, and shown once in the brief ("7 versions tabled by different political groups"). |
-| **Classify** | A structured LLM verdict for each item (batched 10 items per call on the Claude subscription), returning `relevant`, `urgency` (`act_now` / `this_month` / `monitor`) and a one-sentence `reason`. The prompt tells the model to prefer recall: when unsure, it flags the item as *monitor*. |
+| **Classify** | For each client, a structured LLM verdict per document (Gemini by default, 10 documents per request), returning `relevant`, `urgency` (`act_now` / `this_month` / `monitor`) and a one-sentence `reason`. The model judges from what the document does, not its title. It prefers recall (when genuinely unsure, it flags the item as *monitor*), but an item that only mentions digital or security in passing is not relevant. |
 | **Brief** | `briefs/<client>/YYYY-Www.md`, one per enabled client: relevant items grouped by urgency, deadlines first, each linked to its source, plus a source-health section so a broken feed is visible, not silent. |
 | **Evaluate** | `eval/labels.xlsx` holds hand labels on a stratified sample (equal share per source, about half broadly digital titles, chosen at random with a fixed seed). The sheet hides the model's answer to avoid anchoring bias; its Guide tab defines what counts as relevant. `eval` reports recall, precision and urgency agreement. |
 
@@ -38,7 +38,7 @@ The model reads the first ~30,000 characters and drafts `config/clients/<name>.y
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 export PYTHONPATH=src
-export CLAUDE_CODE_OAUTH_TOKEN=...      # from `claude setup-token`; or ANTHROPIC_API_KEY / GEMINI_API_KEY, see .env.example
+export GEMINI_API_KEY=...               # free key from aistudio.google.com/apikey; or CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY, see .env.example
 
 python -m triage.cli fetch              # free: no LLM calls
 python -m triage.cli texts              # free: downloads document excerpts
@@ -48,8 +48,10 @@ python -m triage.cli label-sheet --sample 100   # blind, stratified sheet: eval/
 python -m triage.cli eval                       # latest verdicts
 python -m triage.cli eval --prompt-version v1   # title-only baseline
 python -m triage.cli classify --eval-items      # re-classify just the labelled items after a change
+python -m triage.cli new-client brief.pdf      # draft a client profile from a PDF
 python -m pytest -q
 ```
+On Windows PowerShell, set variables with `$env:PYTHONPATH='src'` and `$env:GEMINI_API_KEY='...'`.
 
 ## Automation
 `.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It uses **Gemini by default** (free, chosen after the eval: precision 75% vs 43%), so the weekly run does not use the Claude plan. To use Claude instead, set the repo variable `TRIAGE_PROVIDER` to `claude-code` or `anthropic`. Providers and their secrets:
@@ -58,9 +60,9 @@ python -m pytest -q
 | - | - | - |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Opus 5.5 through the Claude Code CLI, billed to a Claude Pro/Max subscription | Included in the plan, counts against its usage limits |
 | `ANTHROPIC_API_KEY` | Claude Opus 5.5 through the Anthropic API | Pay per token |
-| `GEMINI_API_KEY` | Gemini free tier | Free, rate limited |
+| `GEMINI_API_KEY` | Gemini Flash through the Gemini API (**default**) | Free tier, rate limited. For EEA users Google applies its paid-service data terms, so inputs are not used for training |
 
-Documents are classified 10 per call (Claude subscription and Gemini) to save plan usage. If a usage limit is hit (Claude) or the daily free quota runs out (Gemini), the job stops cleanly and the next run picks up the remaining items. Set the repo variable `TRIAGE_PROVIDER` to force a provider. The manual **eval** mode re-classifies the labelled items with the chosen provider and prints before/after scores in the run summary.
+Documents are classified 10 per call (Claude subscription and Gemini) to save plan usage. If a usage limit is hit (Claude) or the daily free quota runs out (Gemini), the job stops cleanly and the next run picks up the remaining items. If Gemini is overloaded or times out, the request is retried, and a batch that still fails is retried next week. The manual **eval** mode re-classifies the labelled items with the chosen provider and prints before/after scores in the run summary.
 
 **Setting up the subscription token:** install Claude Code locally, run `claude setup-token`, approve in the browser, and copy the printed token (valid one year) into a repo secret named `CLAUDE_CODE_OAUTH_TOKEN` (Settings > Secrets and variables > Actions), or with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`. Treat the token like a password: keep it only in that encrypted secret or in your local `.env` (which is gitignored), never in a committed file, an issue or a chat. GitHub masks it in the Actions logs. If it ever leaks, run `claude setup-token` again and overwrite the secret.
 
@@ -73,7 +75,7 @@ Documents are classified 10 per call (Claude subscription and Gemini) to save pl
 | v1, title only, reviewed labels (`eval/labels.xlsx`) | 83% | 43% | After the labeller reviewed disagreements; every change is noted in the sheet |
 | v2, reads document text (Gemini Flash, free tier), reviewed labels | 75% | 75% | All 98 items; urgency agreement 50% → 83%. Blind labels: 44% / 58% |
 
-v2 changes two things at once: the model reads an excerpt of each document, and it runs on Gemini instead of Claude Opus, with a stricter rule for "monitor". So the gain cannot be credited to the document text alone. What changed: false alarms fell from 13 to 3 (repeated Parliament resolutions, energy, data-centre and payments files are now correctly dropped), and the vehicle type-approval proposal is now caught from its text. Two borderline items labelled "yes" are now missed (European Critical Communication System, Omnibus IV digitalisation of product compliance). With 12 relevant items in the sample, one item moves recall by 8 points.
+v2 changes three things at once: the model reads an excerpt of each document, it runs on Gemini instead of Claude Opus, and the prompt has a stricter rule for "monitor". So the gain cannot be credited to the document text alone. What changed: false alarms fell from 13 to 3 (repeated Parliament resolutions, energy, data-centre and payments files are now correctly dropped), and the vehicle type-approval proposal is now caught from its text. Two borderline items labelled "yes" are now missed (European Critical Communication System, Omnibus IV digitalisation of product compliance). With 12 relevant items in the sample, one item moves recall by 8 points.
 
 Main v1 errors: a vehicle type-approval proposal whose cybersecurity content was invisible from the title (miss), and 13 false alarms, all of them low-urgency "monitor" flags, three of them copies of the same Parliament resolution.
 
@@ -81,7 +83,9 @@ Main v1 errors: a vehicle type-approval proposal whose cybersecurity content was
 - **Weekly, not real-time.** This matches how PA teams plan. The trade-off: a consultation that opens and closes within one week can be missed. Mid-week alerts are the first item on the roadmap (PRD §8).
 - **Recall over precision.** A missed consultation costs far more than a false alarm that an analyst dismisses in seconds.
 - **Official sources by default.** Traceability is the product. Every line in the brief points to the primary document.
-- **No per-token spend.** The weekly run uses an existing Claude subscription (or Gemini's free tier), so it costs nothing extra. The evaluation shows whether a paid API model would be worth it, so that becomes a measured decision rather than a guess.
+- **No per-token spend.** The weekly run uses Gemini's free tier, so it costs nothing and leaves the Claude subscription for other work. Claude remains a one-setting switch. The provider was chosen on the eval, not on reputation.
+- **Bounded reading, not whole documents.** About 1,000 tokens per document from its most informative part (the Explanatory Memorandum for Commission proposals). Whole acts run to 100+ pages; reading them would multiply cost and hit free-tier limits for little gain in a relevance decision.
+- **The model drafts client profiles, a person approves them.** The profile drives every verdict, so a model-drafted profile is saved disabled until someone has read it.
 - **Flat files, not a database.** `data/*.jsonl` is committed, so every verdict can be audited in git history.
 
 ## License
