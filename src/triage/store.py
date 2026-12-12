@@ -41,3 +41,27 @@ def load_verdicts() -> dict[str, dict]:
 
 def save_verdicts(rows: list[dict]) -> None:
     _append_jsonl(DATA / "verdicts.jsonl", rows)
+
+
+DEFAULT_CLIENT = "secureco"  # verdicts written before multi-client support belong to this client
+
+
+def load_texts() -> dict[str, dict]:
+    """Cached document excerpts per item uid (see doctext.py)."""
+    return {r["uid"]: r for r in _read_jsonl(DATA / "texts.jsonl")}
+
+
+def save_texts(rows: list[dict]) -> None:
+    _append_jsonl(DATA / "texts.jsonl", rows)
+
+
+def load_client_verdicts(client: str, prompt_version: str | None = None) -> dict[str, dict]:
+    """Latest verdict per item uid for one client (optionally one prompt version only)."""
+    out = {}
+    for r in _read_jsonl(DATA / "verdicts.jsonl"):
+        if r.get("client", DEFAULT_CLIENT) != client:
+            continue
+        if prompt_version and r.get("prompt_version") != prompt_version:
+            continue
+        out[r["uid"]] = r
+    return out

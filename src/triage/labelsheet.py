@@ -34,7 +34,7 @@ GUIDE = [
     ("", False),
     ("The rule: mark 'yes' if SecureCo's public affairs lead would want this item in Friday's brief because it "
      "could change obligations, costs or opportunities for SecureCo. Judge for this client only, not 'relevant in "
-     "general': the agent was given the same profile (config/client_profile.yaml).", False),
+     "general': the agent was given the same profile (config/clients/secureco.yaml).", False),
     ("", False),
     ("SecureCo: Spanish cybersecurity company, about 400 staff; sells ML-based network-detection software and "
      "managed security services to companies and public administrations.", False),

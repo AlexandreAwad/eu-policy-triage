@@ -18,6 +18,12 @@ from datetime import date, timedelta
 from ..models import Item
 from .http import get_json
 
+
+def ep_docx_url(detail: dict) -> str | None:
+    from ..doctext import ep_docx_url as _url  # lazy: doctext imports this package
+
+    return _url(detail)
+
 LD = {"format": "application/ld+json"}
 OEIL = "https://oeil.secure.europarl.europa.eu/oeil/en/procedure-file?reference={ref}"
 DOC = "https://www.europarl.europa.eu/doceo/document/{id}_EN.html"
@@ -88,7 +94,7 @@ def parse_detail(d: dict, src: dict, work_type: str | None = None) -> Item | Non
         published=published,
         doc_type=f"European Parliament – {KEEP.get(wt, wt.replace('_', ' ').lower())}",
         summary=alt[:1500] or None,
-        extra={"procedure": ref, "document": ident},
+        extra={"procedure": ref, "document": ident, **({"docx": docx} if (docx := ep_docx_url(d)) else {})},
     )
 
 
