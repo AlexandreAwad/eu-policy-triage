@@ -9,20 +9,29 @@ Public affairs teams have to catch EU proposals, consultations and procedural st
 
 ## How it works
 ```
-official EU sources ──► fetch ──► allowlist check ──► dedupe ──► LLM verdict per item ──► weekly brief
-                                                                      │
-                                                    hand labels ──► eval (recall / precision)
+official EU sources ──► fetch ──► allowlist ──► document text ──► dedupe ──► LLM verdict per item and client ──► brief per client
+                                                                                       │
+client PDF ──► drafted profile ──► human review ──► config/clients/*.yaml               hand labels ──► eval (recall / precision)
 ```
 
 | Step | What happens |
 |---|---|
 | **Fetch** | New items from EUR-Lex (Commission proposals and communications, via the Publications Office SPARQL endpoint), Have Your Say (consultations and calls for evidence, with closing dates), and the European Parliament Open Data API (legislative procedures updated this week). |
 | **Allowlist** | Every item URL must be on an approved domain for its tier (`config/sources.yaml`). Official = EU institutions (`*.europa.eu`). Non-official outlets can only be added deliberately as `secondary`, and the brief labels them. |
+| **Document text** | A bounded excerpt of each document (default 4,000 characters, about 1,000 tokens), cached in `data/texts.jsonl`: for Commission proposals, the start of the **Explanatory Memorandum** (the Commission's own summary of what the act does and why); for Have Your Say, the initiative's official summary; for Parliament documents, the opening of the text. Titles alone hide too much: a proposal titled "amending Regulation (EU) 2018/858 ... economic security" turns out to require that connected cars cannot be remote-controlled from outside the EU. |
+| **Dedupe** | Parliament tables one motion for a resolution per political group on the same topic, then a joint one. They are grouped, classified once, and shown once in the brief ("7 versions tabled by different political groups"). |
 | **Classify** | A structured LLM verdict for each item (batched 10 items per call on the Claude subscription), returning `relevant`, `urgency` (`act_now` / `this_month` / `monitor`) and a one-sentence `reason`. The prompt tells the model to prefer recall: when unsure, it flags the item as *monitor*. |
-| **Brief** | `briefs/YYYY-Www.md`: relevant items grouped by urgency, deadlines first, each linked to its source, plus a source-health section so a broken feed is visible, not silent. |
+| **Brief** | `briefs/<client>/YYYY-Www.md`, one per enabled client: relevant items grouped by urgency, deadlines first, each linked to its source, plus a source-health section so a broken feed is visible, not silent. |
 | **Evaluate** | `eval/labels.xlsx` holds hand labels on a stratified sample (equal share per source, about half broadly digital titles, chosen at random with a fixed seed). The sheet hides the model's answer to avoid anchoring bias; its Guide tab defines what counts as relevant. `eval` reports recall, precision and urgency agreement. |
 
-The client is fictional: **SecureCo**, a mid-size EU cybersecurity vendor (NIS2, Cyber Resilience Act, AI Act, certification, IT procurement). See `config/client_profile.yaml`.
+## Clients
+Each client is one file in `config/clients/`. The reference client is fictional: **SecureCo**, a mid-size EU cybersecurity vendor (NIS2, Cyber Resilience Act, AI Act, certification, IT procurement), in `config/clients/secureco.yaml`; the hand labels were made for it.
+
+To add a client, give the agent a document about it, such as an annual report or the one-page brief a consultant writes after the first meeting:
+```bash
+python -m triage.cli new-client path/to/client-brief.pdf
+```
+The model reads the first ~30,000 characters and drafts `config/clients/<name>.yaml`: description, the EU files the client must follow, what is out of scope, and the quotes from the document that justify each interest. The draft is saved with `enabled: false`. **A person reads and corrects it, then sets `enabled: true`**: the profile drives every verdict, so a wrong interest list silently skews the whole brief. Each enabled client gets its own classification and brief, so every client multiplies the weekly model calls.
 
 ## Run it locally
 ```bash
@@ -32,10 +41,13 @@ export PYTHONPATH=src
 export CLAUDE_CODE_OAUTH_TOKEN=...      # from `claude setup-token`; or ANTHROPIC_API_KEY / GEMINI_API_KEY, see .env.example
 
 python -m triage.cli fetch              # free: no LLM calls
+python -m triage.cli texts              # free: downloads document excerpts
 python -m triage.cli classify --limit 10
 python -m triage.cli brief
 python -m triage.cli label-sheet --sample 100   # blind, stratified sheet: eval/labels.xlsx (fill label_relevant / label_urgency)
-python -m triage.cli eval
+python -m triage.cli eval                       # latest verdicts
+python -m triage.cli eval --prompt-version v1   # title-only baseline
+python -m triage.cli classify --eval-items      # re-classify just the labelled items after a change
 python -m pytest -q
 ```
 
@@ -48,12 +60,22 @@ python -m pytest -q
 | `ANTHROPIC_API_KEY` | Claude Opus 5.5 through the Anthropic API | Pay per token |
 | `GEMINI_API_KEY` | Gemini free tier | Free, rate limited |
 
-With the subscription token, documents are classified 10 per call to save plan usage. If a usage limit is hit (Claude) or the daily free quota runs out (Gemini), the job stops cleanly and the next run picks up the remaining items. Set the repo variable `TRIAGE_PROVIDER` to force a provider.
+Documents are classified 10 per call (Claude subscription and Gemini) to save plan usage. If a usage limit is hit (Claude) or the daily free quota runs out (Gemini), the job stops cleanly and the next run picks up the remaining items. Set the repo variable `TRIAGE_PROVIDER` to force a provider. The manual **eval** mode re-classifies the labelled items with the chosen provider and prints before/after scores in the run summary.
 
 **Setting up the subscription token:** install Claude Code locally, run `claude setup-token`, approve in the browser, and copy the printed token (valid one year) into a repo secret named `CLAUDE_CODE_OAUTH_TOKEN` (Settings > Secrets and variables > Actions), or with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`. Treat the token like a password: keep it only in that encrypted secret or in your local `.env` (which is gitignored), never in a committed file, an issue or a chat. GitHub masks it in the Actions logs. If it ever leaks, run `claude setup-token` again and overwrite the secret.
 
 ## Results
-_To be filled after the first labelled evaluation: baseline vs improved prompt, error analysis._
+98 hand-labelled items (SecureCo), stratified sample from a 30-day backfill. The sample over-represents digital titles, so the numbers describe this sample, not a typical week.
+
+| Version | Recall | Precision | Notes |
+|---|---|---|---|
+| v1, title only, blind labels (`eval/labels_blind_v1.xlsx`) | 56% | 39% | First pass labels |
+| v1, title only, reviewed labels (`eval/labels.xlsx`) | 83% | 43% | After the labeller reviewed disagreements; every change is noted in the sheet |
+| v2, reads document text (Gemini Flash, free tier), reviewed labels | 75% | 75% | All 98 items; urgency agreement 50% → 83%. Blind labels: 44% / 58% |
+
+v2 changes two things at once: the model reads an excerpt of each document, and it runs on Gemini instead of Claude Opus, with a stricter rule for "monitor". So the gain cannot be credited to the document text alone. What changed: false alarms fell from 13 to 3 (repeated Parliament resolutions, energy, data-centre and payments files are now correctly dropped), and the vehicle type-approval proposal is now caught from its text. Two borderline items labelled "yes" are now missed (European Critical Communication System, Omnibus IV digitalisation of product compliance). With 12 relevant items in the sample, one item moves recall by 8 points.
+
+Main v1 errors: a vehicle type-approval proposal whose cybersecurity content was invisible from the title (miss), and 13 false alarms, all of them low-urgency "monitor" flags, three of them copies of the same Parliament resolution.
 
 ## Design decisions
 - **Weekly, not real-time.** This matches how PA teams plan. The trade-off: a consultation that opens and closes within one week can be missed. Mid-week alerts are the first item on the roadmap (PRD §8).

@@ -6,10 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "run = fetch + classify + brief; fetch-only = check sources without LLM cost"
+        description: "run = fetch + classify + brief; fetch-only = check sources without LLM cost; eval = re-classify the 98 labelled items and score them"
         type: choice
-        options: [run, fetch-only]
+        options: [run, fetch-only, eval]
         default: run
+      provider:
+        description: "Force a provider for this run (blank = repo variable TRIAGE_PROVIDER, else whichever secret exists)"
+        type: choice
+        options: ["", gemini, claude-code, anthropic]
+        default: ""
       limit:
         description: "Classify at most N items (blank = all)"
         required: false
@@ -46,9 +51,12 @@ jobs:
             echo "No CLAUDE_CODE_OAUTH_TOKEN secret: skipping."
           fi
       - name: Fetch
+        if: ${{ inputs.mode != 'eval' }}
         env:
           PYTHONPATH: src
-        run: python -m triage.cli fetch ${{ inputs.lookback_days && format('--lookback-days {0}', inputs.lookback_days) || '' }}
+        run: |
+          python -m triage.cli fetch ${{ inputs.lookback_days && format('--lookback-days {0}', inputs.lookback_days) || '' }}
+          python -m triage.cli texts
       - name: Classify and write brief
         if: ${{ github.event_name == 'schedule' || inputs.mode == 'run' }}
         env:
@@ -59,11 +67,30 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TRIAGE_PROVIDER: ${{ vars.TRIAGE_PROVIDER }}
+          TRIAGE_PROVIDER: ${{ inputs.provider || vars.TRIAGE_PROVIDER }}
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
         run: |
           python -m triage.cli classify ${{ inputs.limit && format('--limit {0}', inputs.limit) || '' }}
           python -m triage.cli brief
+      - name: Re-classify the labelled items and score them
+        if: ${{ inputs.mode == 'eval' }}
+        env:
+          PYTHONPATH: src
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TRIAGE_PROVIDER: ${{ inputs.provider || vars.TRIAGE_PROVIDER }}
+          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
+        run: |
+          python -m triage.cli texts --eval-items
+          python -m triage.cli classify --eval-items
+          echo "### Eval (98 labelled items, SecureCo)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "Before (v1, title only):" >> "$GITHUB_STEP_SUMMARY"
+          python -m triage.cli eval --prompt-version v1 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "After (v2, reads document text):" >> "$GITHUB_STEP_SUMMARY"
+          python -m triage.cli eval --prompt-version v2 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
         if: always()
         run: |
@@ -76,6 +103,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data briefs
-          git diff --cached --quiet || git commit -m "Weekly run $(date -u +%Y-%m-%d)"
+          git add data briefs eval/results
+          git diff --cached --quiet || git commit -m "${{ inputs.mode == 'eval' && 'Eval run' || 'Weekly run' }} $(date -u +%Y-%m-%d)"
           git push

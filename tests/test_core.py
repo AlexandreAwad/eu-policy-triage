@@ -226,3 +226,129 @@ def test_label_sample_is_blind_balanced_and_reproducible(tmp_path):
     write(path, a)
     rows = read(path)
     assert len(rows) == 30 and "relevant" not in rows[0] and all(not r["label_relevant"] for r in rows)
+
+
+# ---- document text, dedupe, clients -------------------------------------------------------
+
+def test_excerpt_starts_at_memorandum_and_is_bounded():
+    from triage.doctext import excerpt, html_to_text
+    page = "<html><head><title>x</title></head><body><p>COM(2026) 1 final</p><p>EXPLANATORY MEMORANDUM</p>" \
+           "<p>1. CONTEXT OF THE PROPOSAL</p><p>" + "word " * 2000 + "</p></body></html>"
+    t = excerpt(html_to_text(page), ("EXPLANATORY MEMORANDUM",), limit=300)
+    assert t.startswith("EXPLANATORY MEMORANDUM 1. CONTEXT") and len(t) <= 310 and t.endswith("[…]")
+
+
+def test_docx_text_strips_ep_template_tags():
+    import io
+    import zipfile
+    from triage.doctext import clean, docx_to_text
+    xml = ('<w:document><w:body><w:p><w:r><w:t>&lt;TitreType&gt;MOTION FOR A RESOLUTION&lt;/TitreType&gt;</w:t></w:r></w:p>'
+           '<w:p><w:r><w:t>on robotics</w:t></w:r></w:p></w:body></w:document>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", xml)
+    assert clean(docx_to_text(buf.getvalue())) == "MOTION FOR A RESOLUTION on robotics"
+
+
+def test_ep_docx_url_from_detail():
+    from triage.doctext import ep_docx_url
+    d = {"is_realized_by": [{"language": "http://publications.europa.eu/resource/authority/language/ENG",
+                             "is_embodied_by": [{"is_exemplified_by": "distribution/x/B-10-2026-0548_en.pdf"},
+                                                {"is_exemplified_by": "distribution/x/B-10-2026-0548_en.docx"}]}]}
+    assert ep_docx_url(d) == "https://data.europarl.europa.eu/distribution/x/B-10-2026-0548_en.docx"
+
+
+def test_render_item_includes_excerpt():
+    from triage.classifier import render_item
+    u = render_item(item(title="Type-approval"), date(2026, 12, 11), "vehicles cannot be controlled from outside the Union")
+    assert "Document excerpt" in u and "controlled from outside" in u
+
+
+def test_dedupe_groups_group_motions_and_prefers_joint():
+    from triage.dedupe import canonical_map
+    m = lambda i, t, joint=False: item(source_id="ep_procedures", external_id=i, title=t,  # noqa: E731
+                                       doc_type="European Parliament – " + ("joint " if joint else "") + "motion for a resolution")
+    a = m("B-10-2026-0554", "MOTION FOR A RESOLUTION on the International Court of Justice’s judgment on Myanmar")
+    b = m("B-10-2026-0557", "MOTION FOR A RESOLUTION on the International Court of Justice's judgment on Myanmar")
+    j = m("RC-B10-2026-0553", "JOINT MOTION FOR A RESOLUTION on the International Court of Justice’s judgment on Myanmar", True)
+    other = m("B-10-2026-0548", "MOTION FOR A RESOLUTION on robotics in Europe")
+    report = item(source_id="ep_procedures", external_id="A-10-1", title="REPORT on Myanmar", doc_type="European Parliament – report")
+    c = canonical_map([a, b, j, other, report])
+    assert c[a.uid] == c[b.uid] == c[j.uid] == j.uid
+    assert c[other.uid] == other.uid and c[report.uid] == report.uid
+
+
+def test_brief_shows_variant_count():
+    a = item(external_id="a", title="Resolution X")
+    md = render([(a, {"relevant": True, "urgency": "monitor", "reason": "r"})], date(2026, 12, 5),
+                date(2026, 12, 11), "SecureCo", {}, 1, {a.uid: 4})
+    assert "4 versions tabled" in md
+
+
+def test_gemini_backend_batches():
+    content = '{"verdicts": [{"id": 2, "relevant": false, "urgency": "none", "reason": "Fish."},' \
+              ' {"id": 1, "relevant": true, "urgency": "monitor", "reason": "CRA."}]}'
+    sess = FakeSession([FakeResp(200, {"choices": [{"message": {"content": content}}]})])
+    clf = Classifier({"name": "SecureCo"}, backend=GeminiBackend("sys", token="t", session=sess, min_interval=0, batch_size=10))
+    v = clf.classify_many([item(title="CRA"), item(title="Fish", external_id="2")], date(2026, 12, 11))
+    assert v[0].relevant and not v[1].relevant
+    assert len(sess.bodies) == 1 and "### Document 2" in sess.bodies[0]["messages"][1]["content"]
+
+
+def test_client_profile_draft_is_disabled_until_reviewed(tmp_path, monkeypatch):
+    from triage import clients
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path)
+    src = tmp_path / "brief.txt"
+    src.write_text("Halden Health builds hospital scheduling software and stores patient data in the cloud.")
+    seen = {}
+
+    def fake_generate(system, user, model_cls):
+        seen["user"] = user
+        return model_cls(name="Halden Health", description="Digital health SaaS.",
+                         policy_interests=["European Health Data Space: secondary use obligations"],
+                         not_interested_in="Agriculture.", evidence=["stores patient data in the cloud"])
+
+    path = clients.write_profile(clients.draft_profile(src, fake_generate))
+    assert path.name == "halden-health.yaml" and "patient data" in seen["user"]
+    assert clients.load_clients() == {}  # drafts are disabled
+    prof = clients.load_clients(include_disabled=True)["halden-health"]
+    assert prof["enabled"] is False and prof["urgency_guide"]["act_now"]
+    assert "evidence" not in clients.for_prompt(prof) and "enabled" not in clients.for_prompt(prof)
+    with pytest.raises(SystemExit):
+        clients.write_profile(prof)  # never overwrite a reviewed profile
+
+
+def test_client_verdicts_default_to_secureco(tmp_path, monkeypatch):
+    from triage import store
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    store.save_verdicts([{"uid": "a", "relevant": True, "prompt_version": "v1"},
+                         {"uid": "a", "relevant": False, "prompt_version": "v2", "client": "secureco"},
+                         {"uid": "a", "relevant": True, "prompt_version": "v2", "client": "other"}])
+    assert store.load_client_verdicts("secureco")["a"]["relevant"] is False
+    assert store.load_client_verdicts("secureco", "v1")["a"]["relevant"] is True
+    assert store.load_client_verdicts("other")["a"]["relevant"] is True
+
+
+def test_gemini_backend_retries_when_overloaded():
+    ok = '{"relevant": true, "urgency": "monitor", "reason": "CRA."}'
+    sess = FakeSession([FakeResp(503), FakeResp(200, {"choices": [{"message": {"content": ok}}]})])
+    b = GeminiBackend("sys", token="t", session=sess, min_interval=0)
+    b.overload_wait = 0
+    assert b("x").relevant and len(sess.bodies) == 2
+
+
+def test_gemini_backend_retries_after_timeout():
+    import requests
+    ok = '{"relevant": false, "urgency": "none", "reason": "Fish."}'
+
+    class Flaky(FakeSession):
+        def post(self, url, json, headers, timeout, allow_redirects=True):
+            if not self.bodies:
+                self.bodies.append(json)
+                raise requests.exceptions.ReadTimeout("read timed out")
+            return super().post(url, json, headers, timeout, allow_redirects)
+
+    sess = Flaky([FakeResp(200, {"choices": [{"message": {"content": ok}}]})])
+    b = GeminiBackend("sys", token="t", session=sess, min_interval=0)
+    b.overload_wait = 0
+    assert b("x").relevant is False

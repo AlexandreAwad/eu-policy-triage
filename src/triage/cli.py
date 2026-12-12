@@ -1,11 +1,14 @@
 """Command line entry point.
 
   python -m triage.cli fetch          # pull new items from allowlisted official sources
-  python -m triage.cli classify       # LLM verdicts for items that have none (Claude subscription, Anthropic API or free Gemini tier)
-  python -m triage.cli brief          # write briefs/YYYY-Www.md
-  python -m triage.cli run            # fetch + classify + brief (what the weekly job runs)
+  python -m triage.cli texts          # download a bounded excerpt of each new document (data/texts.jsonl)
+  python -m triage.cli classify       # LLM verdicts per client for this week's items (Claude subscription, Anthropic API or free Gemini tier)
+  python -m triage.cli brief          # write briefs/<client>/YYYY-Www.md
+  python -m triage.cli run            # fetch + texts + classify + brief (what the weekly job runs)
+  python -m triage.cli new-client company.pdf   # draft config/clients/<name>.yaml from an annual report or client brief
   python -m triage.cli label-sheet --sample 100   # blind sheet eval/labels.xlsx for hand labelling
-  python -m triage.cli eval           # precision / recall against your labels
+  python -m triage.cli eval           # precision / recall against your labels (SecureCo)
+  python -m triage.cli classify --eval-items   # re-classify only the labelled items (before/after a prompt change)
 """
 from __future__ import annotations
 
@@ -21,6 +24,8 @@ import yaml
 from . import store
 from .allowlist import filter_items
 from .brief import render
+from .clients import load_clients
+from .dedupe import canonical_map
 from .evaluate import LABELS, load_labels, score
 from .sources import fetch_all
 
@@ -54,53 +59,124 @@ def cmd_fetch(today: date, lookback_days: int | None = None) -> dict:
     return report
 
 
-def cmd_classify(today: date, limit: int | None = None) -> int:
-    from .classifier import PROMPT_VERSION, Classifier, QuotaExhausted, verdict_row
+def cmd_texts(today: date, uids: set[str] | None = None) -> int:
+    """Download the opening text of documents that do not have one yet (bounded, cached)."""
+    from .doctext import fetch_text
 
     items = store.load_items()
-    verdicts = store.load_verdicts()
-    todo = [it for uid, it in items.items()
-            if uid not in verdicts or verdicts[uid].get("prompt_version") != PROMPT_VERSION]
-    if limit:
-        todo = todo[:limit]
-    clf = Classifier(_yaml("client_profile.yaml"))
-    rows, done, unsaved = [], 0, 0
-    step = clf.batch_size
-    for start in range(0, len(todo), step):
-        chunk = todo[start:start + step]
+    have = store.load_texts()
+    week_start = (today - timedelta(days=6)).isoformat()
+    todo = [it for uid, it in items.items() if uid not in have
+            and (uid in uids if uids is not None else (it.extra.get("fetched_on") or "") >= week_start)]
+    rows, failed = [], 0
+    for n, it in enumerate(todo, 1):
         try:
-            verdicts = clf.classify_many(chunk, today)
-        except QuotaExhausted as e:
-            log.warning("%s. Stopping after %d items; the rest will be classified next run.", e, done)
-            break
-        done += len(chunk)
-        for it, v in zip(chunk, verdicts):
-            if v is not None:
-                rows.append(verdict_row(it, v, today))
-        unsaved += len(chunk)
-        if unsaved >= 10:
-            store.save_verdicts(rows)
-            rows, unsaved = [], 0
-            log.info("Classified %d/%d", done, len(todo))
-    store.save_verdicts(rows)
-    log.info("Classified %d of %d items", done, len(todo))
+            text = fetch_text(it)
+        except Exception as e:  # noqa: BLE001 - one missing text must not stop the run; the title is still classified
+            log.warning("No text for %s (%s): %s", it.external_id, it.source_id, e)
+            failed += 1
+            continue
+        rows.append({"uid": it.uid, "text": text or "", "fetched_on": today.isoformat()})
+        if len(rows) >= 20:
+            store.save_texts(rows)
+            rows = []
+            log.info("Texts %d/%d", n, len(todo))
+    store.save_texts(rows)
+    log.info("Fetched text for %d of %d documents (%d failed, classified on title only)",
+             len(todo) - failed, len(todo), failed)
     return len(todo)
 
 
-def cmd_brief(today: date) -> Path:
-    profile = _yaml("client_profile.yaml")
+def _week_items(items: dict, today: date) -> dict:
+    week_start = (today - timedelta(days=6)).isoformat()
+    return {uid: it for uid, it in items.items() if (it.extra.get("fetched_on") or "") >= week_start}
+
+
+def cmd_classify(today: date, limit: int | None = None, client: str | None = None, eval_items: bool = False) -> int:
+    """Classify this week's items for every enabled client. Items are grouped first so
+    the five group versions of one EP resolution cost one verdict, copied to the others."""
+    from .classifier import PROMPT_VERSION, Classifier, QuotaExhausted, verdict_row
+
+    all_items = store.load_items()
+    if eval_items:
+        pool = {uid: all_items[uid] for uid in load_labels() if uid in all_items}
+        clients = load_clients(client or store.DEFAULT_CLIENT)
+    else:
+        pool = _week_items(all_items, today)
+        clients = load_clients(client)
+    texts = {uid: r["text"] for uid, r in store.load_texts().items() if r.get("text")}
+    canon = canonical_map(list(pool.values()))
+    total = 0
+    for cid, profile in clients.items():
+        verdicts = store.load_client_verdicts(cid, PROMPT_VERSION)
+        todo = [all_items[u] for u in dict.fromkeys(canon[uid] for uid in pool)
+                if u not in verdicts]
+        if limit:
+            todo = todo[:limit]
+        log.info("Client %s: %d documents to classify (%d with text)", cid, len(todo),
+                 sum(it.uid in texts for it in todo))
+        clf = Classifier(profile)
+        done = failed_batches = 0
+        for start in range(0, len(todo), clf.batch_size):
+            chunk = todo[start:start + clf.batch_size]
+            try:
+                got = clf.classify_many(chunk, today, texts)
+            except QuotaExhausted as e:
+                log.warning("%s. Stopping after %d items; the rest will be classified next run.", e, done)
+                return total + done
+            except Exception as e:  # noqa: BLE001 - e.g. provider overloaded after retries: skip this batch, keep going
+                log.warning("Batch of %d skipped (%s); it will be retried next run.", len(chunk), e)
+                failed_batches += 1
+                if failed_batches >= 3:
+                    raise
+                continue
+            rows = []
+            for it, v in zip(chunk, got):
+                if v is None:
+                    continue
+                row = verdict_row(it, v, today, cid, it.uid in texts)
+                rows.append(row)
+                for dup in (u for u, c in canon.items() if c == it.uid and u != it.uid):
+                    rows.append({**row, "uid": dup, "duplicate_of": it.uid})
+            store.save_verdicts(rows)
+            done += len(chunk)
+            log.info("Client %s: classified %d/%d", cid, done, len(todo))
+        total += done
+    return total
+
+
+def cmd_brief(today: date, client: str | None = None) -> list[Path]:
     week_start = today - timedelta(days=6)
-    items = store.load_items()
-    verdicts = store.load_verdicts()
-    window = [(it, verdicts[uid]) for uid, it in items.items()
-              if uid in verdicts and (it.extra.get("fetched_on") or "") >= week_start.isoformat()]
+    items = _week_items(store.load_items(), today)
+    canon = canonical_map(list(items.values()))
+    variants: dict[str, int] = {}
+    for uid, c in canon.items():
+        variants[c] = variants.get(c, 0) + 1
     status_path = Path("data/last_fetch.json")
     status = json.loads(status_path.read_text())["sources"] if status_path.exists() else {}
     iso = today.isocalendar()
-    path = Path("briefs") / f"{iso.year}-W{iso.week:02d}.md"
-    path.parent.mkdir(exist_ok=True)
-    path.write_text(render(window, week_start, today, profile["name"], status, len(window)), encoding="utf-8")
-    log.info("Wrote %s", path)
+    paths = []
+    for cid, profile in load_clients(client).items():
+        verdicts = store.load_client_verdicts(cid)
+        window = [(it, verdicts[uid]) for uid, it in items.items() if uid in verdicts and canon[uid] == uid]
+        path = Path("briefs") / cid / f"{iso.year}-W{iso.week:02d}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(render(window, week_start, today, profile["name"], status, len(items), variants),
+                        encoding="utf-8")
+        log.info("Wrote %s", path)
+        paths.append(path)
+    return paths
+
+
+def cmd_new_client(source: Path, client_id: str | None) -> Path:
+    from .classifier import generate
+    from .clients import draft_profile, write_profile
+
+    if not source.exists():
+        sys.exit(f"File not found: {source}")
+    path = write_profile(draft_profile(source, generate), client_id)
+    print(f"Draft profile written to {path}.\nRead it, fix anything wrong, set 'enabled: true', then commit it. "
+          f"From the next run, the brief for this client goes to briefs/{path.stem}/.")
     return path
 
 
@@ -121,12 +197,15 @@ def cmd_label_sheet(n: int, seed: int) -> int:
     return len(rows)
 
 
-def cmd_eval(today: date) -> dict:
-    labels = load_labels()
+def cmd_eval(today: date, prompt_version: str | None = None, labels_path: str | None = None) -> dict:
+    """Labels were made for SecureCo, so this always scores SecureCo's verdicts.
+    --prompt-version v1 reproduces the title-only baseline; default = latest verdict per item."""
+    labels = load_labels(Path(labels_path) if labels_path else None)
     if not labels:
         sys.exit(f"No labelled rows in {LABELS} yet. Fill label_relevant (yes/no) on the 'Label here' sheet.")
-    result = score(labels, store.load_verdicts())
-    out = Path("eval/results") / f"{today.isoformat()}.json"
+    result = score(labels, store.load_client_verdicts(store.DEFAULT_CLIENT, prompt_version))
+    tag = f"-{prompt_version}" if prompt_version else ""
+    out = Path("eval/results") / f"{today.isoformat()}{tag}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2), encoding="utf-8")
     fmt = lambda x: "n/a" if x is None else f"{x:.0%}"  # noqa: E731
@@ -139,7 +218,12 @@ def cmd_eval(today: date) -> dict:
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="triage")
-    p.add_argument("command", choices=["fetch", "classify", "brief", "run", "label-sheet", "eval"])
+    p.add_argument("command", choices=["fetch", "texts", "classify", "brief", "run", "new-client", "label-sheet", "eval"])
+    p.add_argument("path", nargs="?", help="new-client: PDF (or .txt/.md) about the client")
+    p.add_argument("--client", help="Only this client id (file name in config/clients/, without .yaml)")
+    p.add_argument("--eval-items", action="store_true", help="classify: only the items labelled in eval/labels.xlsx")
+    p.add_argument("--prompt-version", help="eval: score only verdicts from this prompt version (v1 = title only)")
+    p.add_argument("--labels", help="eval: another label file, e.g. eval/labels_blind_v1.xlsx")
     p.add_argument("--date", help="Override today's date (YYYY-MM-DD), for backfills and tests")
     p.add_argument("--limit", type=int, help="Classify at most N items (cost control while testing)")
     p.add_argument("--lookback-days", type=int, help="fetch: look back N days instead of sources.yaml (backfills)")
@@ -149,18 +233,25 @@ def main(argv: list[str] | None = None) -> None:
     today = date.fromisoformat(a.date) if a.date else date.today()
     if a.command == "fetch":
         cmd_fetch(today, a.lookback_days)
+    elif a.command == "texts":
+        cmd_texts(today, set(load_labels()) if a.eval_items else None)
     elif a.command == "classify":
-        cmd_classify(today, a.limit)
+        cmd_classify(today, a.limit, a.client, a.eval_items)
     elif a.command == "brief":
-        cmd_brief(today)
+        cmd_brief(today, a.client)
     elif a.command == "run":
         cmd_fetch(today, a.lookback_days)
-        cmd_classify(today, a.limit)
-        cmd_brief(today)
+        cmd_texts(today)
+        cmd_classify(today, a.limit, a.client)
+        cmd_brief(today, a.client)
+    elif a.command == "new-client":
+        if not a.path:
+            p.error("new-client needs a file: python -m triage.cli new-client path/to/company.pdf")
+        cmd_new_client(Path(a.path), a.client)
     elif a.command == "label-sheet":
         cmd_label_sheet(a.sample, a.seed)
     elif a.command == "eval":
-        cmd_eval(today)
+        cmd_eval(today, a.prompt_version, a.labels)
 
 
 if __name__ == "__main__":

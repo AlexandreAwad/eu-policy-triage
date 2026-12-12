@@ -1,0 +1,30 @@
+{
+  "n": 98,
+  "tp": 10,
+  "fp": 13,
+  "fn": 2,
+  "tn": 73,
+  "missing_verdict": 0,
+  "recall": 0.8333333333333334,
+  "precision": 0.43478260869565216,
+  "urgency_agreement": 0.5,
+  "false_negatives": [
+    "c8027833fadd8e80",
+    "18efe4ffe999813d"
+  ],
+  "false_positives": [
+    "0177cd4478929a78",
+    "f9021f1e7376a55d",
+    "2017ba4a1662bbf3",
+    "eef28ec228e8f3bb",
+    "e6fcd90525b35c16",
+    "03d6ba76b22d8345",
+    "5f0a064985da883e",
+    "c6d5dccd6958946a",
+    "c5540dc75ce19ff1",
+    "ecbbb5ea0a120c54",
+    "0c6f2b61090df486",
+    "fb50a3da8eed031c",
+    "f3073261791dff32"
+  ]
+}
