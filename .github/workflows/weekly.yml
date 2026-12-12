@@ -11,7 +11,7 @@ on:
         options: [run, fetch-only, eval]
         default: run
       provider:
-        description: "Force a provider for this run (blank = repo variable TRIAGE_PROVIDER, else whichever secret exists)"
+        description: "Force a provider for this run (blank = repo variable TRIAGE_PROVIDER, else gemini)"
         type: choice
         options: ["", gemini, claude-code, anthropic]
         default: ""
@@ -63,11 +63,11 @@ jobs:
           PYTHONPATH: src
           # Provider is picked from whichever secret exists: CLAUDE_CODE_OAUTH_TOKEN (Claude Pro/Max
           # subscription) > ANTHROPIC_API_KEY (pay per token) > GEMINI_API_KEY (free tier).
-          # Repo variable TRIAGE_PROVIDER (claude-code | anthropic | gemini) forces one.
+          # Default is gemini (free, keeps the Claude plan untouched). Repo variable TRIAGE_PROVIDER or the run input overrides it.
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TRIAGE_PROVIDER: ${{ inputs.provider || vars.TRIAGE_PROVIDER }}
+          TRIAGE_PROVIDER: ${{ inputs.provider || vars.TRIAGE_PROVIDER || 'gemini' }}
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
         run: |
           python -m triage.cli classify ${{ inputs.limit && format('--limit {0}', inputs.limit) || '' }}
@@ -79,7 +79,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TRIAGE_PROVIDER: ${{ inputs.provider || vars.TRIAGE_PROVIDER }}
+          TRIAGE_PROVIDER: ${{ inputs.provider || vars.TRIAGE_PROVIDER || 'gemini' }}
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
         run: |
           python -m triage.cli texts --eval-items
