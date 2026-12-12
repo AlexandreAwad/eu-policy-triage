@@ -52,7 +52,7 @@ python -m pytest -q
 ```
 
 ## Automation
-`.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It picks the model provider from whichever repo secret exists:
+`.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It uses **Gemini by default** (free, chosen after the eval: precision 75% vs 43%), so the weekly run does not use the Claude plan. To use Claude instead, set the repo variable `TRIAGE_PROVIDER` to `claude-code` or `anthropic`. Providers and their secrets:
 
 | Secret | Provider | Cost |
 | - | - | - |
