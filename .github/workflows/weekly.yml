@@ -13,6 +13,9 @@ on:
       limit:
         description: "Classify at most N items (blank = all)"
         required: false
+      lookback_days:
+        description: "Fetch the last N days instead of the configured 7 (backfills, e.g. for the eval sample)"
+        required: false
 
 permissions:
   contents: write
@@ -45,7 +48,7 @@ jobs:
       - name: Fetch
         env:
           PYTHONPATH: src
-        run: python -m triage.cli fetch
+        run: python -m triage.cli fetch ${{ inputs.lookback_days && format('--lookback-days {0}', inputs.lookback_days) || '' }}
       - name: Classify and write brief
         if: ${{ github.event_name == 'schedule' || inputs.mode == 'run' }}
         env:

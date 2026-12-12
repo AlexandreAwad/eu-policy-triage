@@ -20,7 +20,7 @@ official EU sources ──► fetch ──► allowlist check ──► dedupe �
 | **Allowlist** | Every item URL must be on an approved domain for its tier (`config/sources.yaml`). Official = EU institutions (`*.europa.eu`). Non-official outlets can only be added deliberately as `secondary`, and the brief labels them. |
 | **Classify** | A structured LLM verdict for each item (batched 10 items per call on the Claude subscription), returning `relevant`, `urgency` (`act_now` / `this_month` / `monitor`) and a one-sentence `reason`. The prompt tells the model to prefer recall: when unsure, it flags the item as *monitor*. |
 | **Brief** | `briefs/YYYY-Www.md`: relevant items grouped by urgency, deadlines first, each linked to its source, plus a source-health section so a broken feed is visible, not silent. |
-| **Evaluate** | `eval/labels.csv` holds hand labels. The label sheet hides the model's answer to avoid anchoring bias. `eval` reports recall, precision and urgency agreement. |
+| **Evaluate** | `eval/labels.xlsx` holds hand labels on a stratified sample (equal share per source, about half broadly digital titles, chosen at random with a fixed seed). The sheet hides the model's answer to avoid anchoring bias; its Guide tab defines what counts as relevant. `eval` reports recall, precision and urgency agreement. |
 
 The client is fictional: **SecureCo**, a mid-size EU cybersecurity vendor (NIS2, Cyber Resilience Act, AI Act, certification, IT procurement). See `config/client_profile.yaml`.
 
@@ -34,7 +34,7 @@ export CLAUDE_CODE_OAUTH_TOKEN=...      # from `claude setup-token`; or ANTHROPI
 python -m triage.cli fetch              # free: no LLM calls
 python -m triage.cli classify --limit 10
 python -m triage.cli brief
-python -m triage.cli label-sheet        # then fill label_relevant / label_urgency in eval/labels.csv
+python -m triage.cli label-sheet --sample 100   # blind, stratified sheet: eval/labels.xlsx (fill label_relevant / label_urgency)
 python -m triage.cli eval
 python -m pytest -q
 ```

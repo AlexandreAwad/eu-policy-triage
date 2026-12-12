@@ -11,8 +11,9 @@ we link to the Legislative Observatory (OEIL).
 from __future__ import annotations
 
 import re
+import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 
 from ..models import Item
 from .http import get_json
@@ -21,6 +22,7 @@ LD = {"format": "application/ld+json"}
 OEIL = "https://oeil.secure.europarl.europa.eu/oeil/en/procedure-file?reference={ref}"
 DOC = "https://www.europarl.europa.eu/doceo/document/{id}_EN.html"
 PAGE = 500
+log = logging.getLogger(__name__)
 
 # work_type suffix -> label shown in the brief, in priority order (details are
 # fetched in this order up to max_details). Amendments, questions and
@@ -100,11 +102,13 @@ def fetch(src: dict, since: date) -> list[Item]:
     which includes re-indexed documents from years ago. So: skip identifiers
     that carry an older year, fetch details, and keep documents dated in the window."""
     base = src["endpoint"].rstrip("/")
+    # The feed only offers fixed windows; use the month window for longer lookbacks (backfills).
+    timeframe = "one-week" if since >= date.today() - timedelta(days=7) else "one-month"
     wanted: list[tuple[str, str]] = []
     seen: set[str] = set()
     for page in range(int(src.get("max_pages", 6))):
         feed = get_json(f"{base}/documents/feed",
-                        params={**LD, "timeframe": "one-week", "offset": page * PAGE, "limit": PAGE})
+                        params={**LD, "timeframe": timeframe, "offset": page * PAGE, "limit": PAGE})
         for ident, wt in parse_feed(feed):
             y = _year(ident)
             if ident not in seen and (y is None or y >= since.year):
@@ -117,12 +121,16 @@ def fetch(src: dict, since: date) -> list[Item]:
 
     def one(row: tuple[str, str]) -> Item | None:
         ident, wt = row
-        detail = get_json(f"{base}/documents/{ident}", params={**LD, "language": "en"})
+        try:
+            detail = get_json(f"{base}/documents/{ident}", params={**LD, "language": "en"})
+        except Exception as e:  # one failed detail call should not drop the whole source
+            log.warning("EP document %s skipped: %s", ident, e)
+            return None
         data = detail.get("data") or []
         return parse_detail(data[0], src, wt) if data else None
 
     # The detail endpoint is slow (~2-3 s per call); a few parallel requests keep
     # the weekly run short while staying polite to the EP servers.
-    with ThreadPoolExecutor(max_workers=int(src.get("workers", 6))) as pool:
+    with ThreadPoolExecutor(max_workers=int(src.get("workers", 3))) as pool:
         results = list(pool.map(one, wanted[: int(src.get("max_details", 800))]))
     return [it for it in results if it and it.published and it.published >= since.isoformat()]
