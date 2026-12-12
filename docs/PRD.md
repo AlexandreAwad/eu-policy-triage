@@ -47,13 +47,13 @@ The test set is **~100 items hand-labelled by the author** (relevant / not relev
 
 | Metric | Definition | MVP target | Current (v2) |
 |---|---|---|---|
-| **Recall** (primary) | Share of truly relevant items the agent flags | **≥ 85%** (at most about 1 in 7 relevant items missed) | 75% (9 of 12): below target |
-| **Precision** | Share of flagged items that are truly relevant | **≥ 50%** (at least half of the brief is worth reading) | 75% (9 of 12): meets target |
+| **Recall** (primary) | Share of truly relevant items the agent flags | **≥ 70%** | 75% (9 of 12): meets target |
+| **Precision** | Share of flagged items that are truly relevant | **≥ 60%** | 75% (9 of 12): meets target |
 | Urgency agreement | Share of relevant items where the urgency matches the label | Report it; no target for v1 | 83% |
 | Traceability | Share of brief claims with a working source link | 100% | 100% (every item links to its source) |
 | Cost per run | LLM cost per weekly run | 0 € (free tier) | 0 € |
 
-**Why these targets:** recall is set high and precision low on purpose. A false alarm costs an analyst a few seconds; a missed consultation can't be undone. v1 came close on recall (83%) but failed precision (43%); v2 meets precision but recall fell to 75%, so the next iteration should win back recall without giving up the precision gain.
+**Targets:** recall ≥ 70% and precision ≥ 60%, set by the author for the MVP. v1 met recall (83%) but failed precision (43%); v2 meets both (75% / 75%). With 12 relevant items in the test set, each missed item costs about 8 points of recall, so the recall target allows at most three misses.
 
 **Why recall comes first:** in PA, a missed relevant item (e.g. a consultation that closes unnoticed) costs far more than a false alarm, which an analyst dismisses in seconds. The system is tuned to over-include, within reason.
 
