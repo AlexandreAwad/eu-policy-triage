@@ -327,3 +327,11 @@ def test_client_verdicts_default_to_secureco(tmp_path, monkeypatch):
     assert store.load_client_verdicts("secureco")["a"]["relevant"] is False
     assert store.load_client_verdicts("secureco", "v1")["a"]["relevant"] is True
     assert store.load_client_verdicts("other")["a"]["relevant"] is True
+
+
+def test_gemini_backend_retries_when_overloaded():
+    ok = '{"relevant": true, "urgency": "monitor", "reason": "CRA."}'
+    sess = FakeSession([FakeResp(503), FakeResp(200, {"choices": [{"message": {"content": ok}}]})])
+    b = GeminiBackend("sys", token="t", session=sess, min_interval=0)
+    b.overload_wait = 0
+    assert b("x").relevant and len(sess.bodies) == 2

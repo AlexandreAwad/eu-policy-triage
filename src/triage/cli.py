@@ -116,7 +116,7 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
         log.info("Client %s: %d documents to classify (%d with text)", cid, len(todo),
                  sum(it.uid in texts for it in todo))
         clf = Classifier(profile)
-        done = 0
+        done = failed_batches = 0
         for start in range(0, len(todo), clf.batch_size):
             chunk = todo[start:start + clf.batch_size]
             try:
@@ -124,6 +124,12 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
             except QuotaExhausted as e:
                 log.warning("%s. Stopping after %d items; the rest will be classified next run.", e, done)
                 return total + done
+            except RuntimeError as e:  # e.g. provider overloaded after retries: skip this batch, keep going
+                log.warning("Batch of %d skipped (%s); it will be retried next run.", len(chunk), e)
+                failed_batches += 1
+                if failed_batches >= 3:
+                    raise
+                continue
             rows = []
             for it, v in zip(chunk, got):
                 if v is None:

@@ -124,6 +124,7 @@ class GeminiBackend:
             raise RuntimeError("GEMINI_API_KEY is not set (repo Settings > Secrets and variables > Actions).")
         self.http = session or requests.Session()
         self.min_interval, self._last = min_interval, 0.0
+        self.overload_wait = 15  # seconds, doubled on each retry after a 5xx
 
     def _post(self, body: dict, headers: dict):
         """POST, re-POSTing on redirects (requests would turn a redirected POST into a GET)."""
@@ -170,14 +171,19 @@ class GeminiBackend:
             },
         }
         headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
-        for attempt in range(4):
+        for attempt in range(6):
             time.sleep(max(0.0, self.min_interval - (time.monotonic() - self._last)))
             r = self._post(body, headers)
             self._last = time.monotonic()
+            if r.status_code in (500, 502, 503, 504) and attempt < 5:
+                # "model is currently experiencing high demand": temporary, back off and retry
+                log.warning("Gemini HTTP %s, retrying in %ss", r.status_code, self.overload_wait * 2 ** attempt)
+                time.sleep(self.overload_wait * 2 ** attempt)
+                continue
             if r.status_code != 429:
                 break
             wait = int(float(r.headers.get("retry-after", "0") or 0))
-            if wait > 120 or attempt == 3:  # daily quota, not a per-minute burst
+            if wait > 120 or attempt >= 3:  # daily quota, not a per-minute burst
                 raise QuotaExhausted(f"Gemini free-tier quota reached (retry-after={wait}s)")
             time.sleep(max(wait, 30))
         try:
