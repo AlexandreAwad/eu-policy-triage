@@ -69,6 +69,8 @@ Documents are classified 10 per call (Claude subscription and Gemini) to save pl
 ## Results
 98 hand-labelled items (SecureCo), stratified sample from a 30-day backfill. The sample over-represents digital titles, so the numbers describe this sample, not a typical week.
 
+> **Scope of these numbers.** Every score below is for the fictional client SecureCo only, against labels made by one person (the author) for that profile. They say nothing yet about clients added from a PDF: a new client's accuracy is unmeasured until someone labels a sample for it (`label-sheet`, then `eval`).
+
 | Version | Recall | Precision | Notes |
 |---|---|---|---|
 | v1, title only, blind labels (`eval/labels_blind_v1.xlsx`) | 56% | 39% | First pass labels |
