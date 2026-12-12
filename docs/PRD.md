@@ -66,7 +66,7 @@ The test set is **~100 items hand-labelled by the author** (relevant / not relev
 | v1: title and metadata only (Claude Opus) | 83% | 43% | 50% |
 | v2: reads a document excerpt (Gemini Flash), stricter "monitor" rule | 75% | 75% | 83% |
 
-v2 cut false alarms from 13 to 3 and caught a proposal whose security content was invisible from its title, but missed two borderline items. Caveats: v2 changed the model and the prompt as well as adding text, so the gain can't be credited to the text alone; and with 12 relevant items in the sample, one item moves recall by 8 points.
+These scores cover SecureCo only, labelled by one person; accuracy for any other client, including those drafted from a PDF, is not measured. v2 cut false alarms from 13 to 3 and caught a proposal whose security content was invisible from its title, but missed two borderline items. Caveats: v2 changed the model and the prompt as well as adding text, so the gain can't be credited to the text alone; and with 12 relevant items in the sample, one item moves recall by 8 points.
 
 ## 6. Assumptions to validate
 - PA analysts receive a weekly volume that makes manual triage painful. *(Validate in 3–5 user conversations.)*
