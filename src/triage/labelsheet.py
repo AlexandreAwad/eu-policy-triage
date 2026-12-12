@@ -32,9 +32,19 @@ DIGITAL = re.compile(
 GUIDE = [
     ("How to label (about 1 hour)", True),
     ("", False),
-    ("The rule: mark 'yes' if the client's public affairs team would want to know about this item this week "
-     "because it could change obligations, costs or opportunities for a cybersecurity company "
-     "(NIS2, Cyber Resilience Act, AI Act, or the rules around them). Otherwise 'no'.", False),
+    ("The rule: mark 'yes' if SecureCo's public affairs lead would want this item in Friday's brief because it "
+     "could change obligations, costs or opportunities for SecureCo. Judge for this client only, not 'relevant in "
+     "general': the agent was given the same profile (config/client_profile.yaml).", False),
+    ("", False),
+    ("SecureCo: Spanish cybersecurity company, about 400 staff; sells ML-based network-detection software and "
+     "managed security services to companies and public administrations.", False),
+    ("Interests: NIS2; Cyber Resilience Act; AI Act (esp. detection AI); EU cybersecurity certification "
+     "(Cybersecurity Act, EUCC, EUCS); public procurement of IT/security services and digital sovereignty; data rules "
+     "affecting security operations (GDPR enforcement, Data Act, incident data sharing); EU cyber funding "
+     "(Digital Europe, Cyber Solidarity Act).", False),
+    ("Not interested: agriculture, fisheries, transport safety, health products, financial prudential rules "
+     "(unless they create ICT-risk obligations for suppliers), anything with no plausible link to cybersecurity, "
+     "digital products, AI or IT procurement.", False),
     ("", False),
     ("Steps", True),
     ("1. Go to the 'Label here' sheet. For each row, read the title (open the link if the title is not enough).", False),
