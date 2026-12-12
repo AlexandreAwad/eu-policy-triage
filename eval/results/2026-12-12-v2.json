@@ -1,21 +1,29 @@
 {
   "n": 98,
-  "tp": 9,
-  "fp": 3,
-  "fn": 3,
-  "tn": 83,
+  "tp": 7,
+  "fp": 5,
+  "fn": 9,
+  "tn": 77,
   "missing_verdict": 0,
-  "recall": 0.75,
-  "precision": 0.75,
-  "urgency_agreement": 0.8333333333333334,
+  "recall": 0.4375,
+  "precision": 0.5833333333333334,
+  "urgency_agreement": 0.7142857142857143,
   "false_negatives": [
     "c8027833fadd8e80",
-    "74f3143acc03c0f2",
-    "949622ae5f57b6df"
+    "63b4abc1dcb9a0be",
+    "abadb876633b8db4",
+    "ef41500122ddcdd8",
+    "2017ba4a1662bbf3",
+    "949622ae5f57b6df",
+    "f0f65a461a59fadf",
+    "b52fafcf97236aec",
+    "c5540dc75ce19ff1"
   ],
   "false_positives": [
     "0177cd4478929a78",
-    "f9021f1e7376a55d",
+    "4ee6e5b1f2809c0c",
+    "065eb0dc554d2c2d",
+    "b6f3811d3f87cd39",
     "e568f8f8e7f8568e"
   ]
 }
