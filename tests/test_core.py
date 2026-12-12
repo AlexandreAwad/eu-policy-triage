@@ -335,3 +335,20 @@ def test_gemini_backend_retries_when_overloaded():
     b = GeminiBackend("sys", token="t", session=sess, min_interval=0)
     b.overload_wait = 0
     assert b("x").relevant and len(sess.bodies) == 2
+
+
+def test_gemini_backend_retries_after_timeout():
+    import requests
+    ok = '{"relevant": false, "urgency": "none", "reason": "Fish."}'
+
+    class Flaky(FakeSession):
+        def post(self, url, json, headers, timeout, allow_redirects=True):
+            if not self.bodies:
+                self.bodies.append(json)
+                raise requests.exceptions.ReadTimeout("read timed out")
+            return super().post(url, json, headers, timeout, allow_redirects)
+
+    sess = Flaky([FakeResp(200, {"choices": [{"message": {"content": ok}}]})])
+    b = GeminiBackend("sys", token="t", session=sess, min_interval=0)
+    b.overload_wait = 0
+    assert b("x").relevant is False

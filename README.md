@@ -71,7 +71,9 @@ Documents are classified 10 per call (Claude subscription and Gemini) to save pl
 |---|---|---|---|
 | v1, title only, blind labels (`eval/labels_blind_v1.xlsx`) | 56% | 39% | First pass labels |
 | v1, title only, reviewed labels (`eval/labels.xlsx`) | 83% | 43% | After the labeller reviewed disagreements; every change is noted in the sheet |
-| v2, reads document text | _pending_ | _pending_ | Run the workflow in eval mode |
+| v2, reads document text (Gemini Flash, free tier), reviewed labels | 75% | 75% | 92 of 98 items scored so far (the other 6 are all labelled "no") |
+
+v2 changes two things at once: the model reads an excerpt of each document, and it runs on Gemini instead of Claude Opus, with a stricter rule for "monitor". So the gain cannot be credited to the document text alone. What changed: false alarms fell from 13 to 3 (repeated Parliament resolutions, energy, data-centre and payments files are now correctly dropped), and the vehicle type-approval proposal is now caught from its text. Two borderline items labelled "yes" are now missed (European Critical Communication System, Omnibus IV digitalisation of product compliance). With 12 relevant items in the sample, one item moves recall by 8 points.
 
 Main v1 errors: a vehicle type-approval proposal whose cybersecurity content was invisible from the title (miss), and 13 false alarms, all of them low-urgency "monitor" flags, three of them copies of the same Parliament resolution.
 

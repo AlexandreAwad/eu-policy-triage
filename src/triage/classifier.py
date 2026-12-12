@@ -130,7 +130,11 @@ class GeminiBackend:
         """POST, re-POSTing on redirects (requests would turn a redirected POST into a GET)."""
         url = self.URL
         for _ in range(3):
-            r = self.http.post(url, json=body, headers=headers, timeout=90, allow_redirects=False)
+            try:
+                r = self.http.post(url, json=body, headers=headers, timeout=180, allow_redirects=False)
+            except requests.exceptions.RequestException as e:  # timeouts, dropped connections: treat as overload
+                log.warning("Gemini request failed: %s", e)
+                return _Overloaded()
             if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
                 url = requests.compat.urljoin(url, r.headers["location"])
                 continue
@@ -193,6 +197,15 @@ class GeminiBackend:
         if r.status_code >= 400 or not isinstance(payload, dict) or "choices" not in payload:
             raise RuntimeError(f"Gemini HTTP {r.status_code}: {r.text[:300]!r}")
         return payload["choices"][0]["message"].get("content") or ""
+
+
+class _Overloaded:
+    """Stands in for a response when the request itself failed, so the 5xx retry path handles it."""
+
+    status_code, headers, text = 503, {}, "request failed (timeout or connection error)"
+
+    def json(self):
+        return None
 
 
 class AnthropicBackend:

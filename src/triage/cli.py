@@ -124,7 +124,7 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
             except QuotaExhausted as e:
                 log.warning("%s. Stopping after %d items; the rest will be classified next run.", e, done)
                 return total + done
-            except RuntimeError as e:  # e.g. provider overloaded after retries: skip this batch, keep going
+            except Exception as e:  # noqa: BLE001 - e.g. provider overloaded after retries: skip this batch, keep going
                 log.warning("Batch of %d skipped (%s); it will be retried next run.", len(chunk), e)
                 failed_batches += 1
                 if failed_batches >= 3:
