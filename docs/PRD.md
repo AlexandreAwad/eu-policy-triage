@@ -32,7 +32,6 @@ Public affairs (PA) analysts have to spot early, while there is still time to in
 | National parliaments and member-state sources | Different formats and languages; a scope multiplier. |
 | Social media and stakeholder monitoring | Noisy, and access is harder; not core to the hypothesis. |
 | Reading whole documents | Acts run to 100+ pages. A bounded excerpt is enough for a relevance decision and keeps the run free. |
-| A user interface beyond a simple demo | The brief is the product; a UI would not test the core question. |
 
 ## 4. How it works
 1. **Fetch:** collect the week's new items from each source and skip IDs that have already been processed.
@@ -46,13 +45,15 @@ Public affairs (PA) analysts have to spot early, while there is still time to in
 ## 5. Success metrics
 The test set is **~100 items hand-labelled by the author** (relevant / not relevant, plus urgency) and is fixed before any prompt tuning.
 
-| Metric | Definition | MVP target |
-|---|---|---|
-| **Recall** (primary) | Share of truly relevant items the agent flags | **≥ _[TBD by Alexandre]_ %** |
-| **Precision** | Share of flagged items that are truly relevant | **≥ _[TBD by Alexandre]_ %** |
-| Urgency agreement | Share of relevant items where the urgency matches the label | Report it; no target for v1 |
-| Traceability | Share of brief claims with a working source link | 100% |
-| Cost per run | LLM cost per weekly run | Zero: Gemini free tier |
+| Metric | Definition | MVP target | Current (v2) |
+|---|---|---|---|
+| **Recall** (primary) | Share of truly relevant items the agent flags | **≥ 85%** (at most about 1 in 7 relevant items missed) | 75% (9 of 12): below target |
+| **Precision** | Share of flagged items that are truly relevant | **≥ 50%** (at least half of the brief is worth reading) | 75% (9 of 12): meets target |
+| Urgency agreement | Share of relevant items where the urgency matches the label | Report it; no target for v1 | 83% |
+| Traceability | Share of brief claims with a working source link | 100% | 100% (every item links to its source) |
+| Cost per run | LLM cost per weekly run | 0 € (free tier) | 0 € |
+
+**Why these targets:** recall is set high and precision low on purpose. A false alarm costs an analyst a few seconds; a missed consultation can't be undone. v1 came close on recall (83%) but failed precision (43%); v2 meets precision but recall fell to 75%, so the next iteration should win back recall without giving up the precision gain.
 
 **Why recall comes first:** in PA, a missed relevant item (e.g. a consultation that closes unnoticed) costs far more than a false alarm, which an analyst dismisses in seconds. The system is tuned to over-include, within reason.
 
@@ -88,9 +89,9 @@ v2 cut false alarms from 13 to 3 and caught a proposal whose security content wa
 2. A comparison of the same item across client profiles, and an eval set for a second client.
 3. An analyst feedback loop: a thumbs up or down on each brief item feeds the evaluation set.
 4. More sources: Council agendas, EP committee meeting documents, ENISA publications.
+5. A user interface: upload a client PDF and review the drafted profile, read each week's brief per client, and mark items relevant or not (which also feeds point 3).
 
 ## 9. Open questions
-- What recall and precision targets are realistic for v1? *(Owner: Alexandre)*
 - ~~Classify on summaries only, or fetch the full text?~~ Decided: a bounded excerpt for every item (see section 4).
 - Is the recall drop in v2 (two borderline items) acceptable for the precision gain, given that recall is the primary metric?
 - Who are the 3–5 PA practitioners to interview?
