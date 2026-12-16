@@ -17,7 +17,7 @@ Public affairs (PA) analysts have to spot early, while there is still time to in
 **In scope**
 - Client profiles in config files (`config/clients/`). The reference client is fictional (SecureCo); the evaluation is done on it.
 - A new client profile can be drafted by the model from a document about the client (an annual report, or the one-page brief a consultant writes after the first meeting). A person reviews it before it is used.
-- Sources: EUR-Lex (Commission proposals and communications), European Parliament legislative documents (Open Data API, linked to the Legislative Observatory), and Commission "Have Your Say" consultations.
+- Sources: EUR-Lex (Commission proposals and communications), European Parliament legislative documents (Open Data API, linked to the Legislative Observatory), amendments tabled in the ITRE, IMCO and LIBE committees (one item per amended draft), ENISA publications, and Commission "Have Your Say" consultations. Council meeting agendas are not covered: the Council website blocks automated access.
 - **Source policy: official or vetted sources only.** Every item URL must match an allowlist (`config/sources.yaml`). The default is EU institutions and agencies (`*.europa.eu`). A non-official outlet can only be added deliberately as a `secondary` source, and the brief labels it as one.
 - One automated run a week (Friday morning, GitHub Actions) that fetches the week's new items.
 - A bounded excerpt of each document's text (about 1,000 tokens from its most informative part), not just its title.

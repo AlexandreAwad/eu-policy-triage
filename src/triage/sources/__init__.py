@@ -4,7 +4,7 @@ import logging
 from datetime import date
 
 from ..models import Item
-from . import ep_procedures, eurlex, have_your_say, rss
+from . import ep_committees, ep_procedures, enisa, eurlex, have_your_say, rss
 
 log = logging.getLogger(__name__)
 
@@ -12,6 +12,8 @@ FETCHERS = {
     "eurlex_sparql": eurlex.fetch,
     "have_your_say": have_your_say.fetch,
     "ep_procedures": ep_procedures.fetch,
+    "ep_committees": ep_committees.fetch,
+    "enisa_publications": enisa.fetch,
     "rss": rss.fetch,
 }
 

@@ -32,10 +32,35 @@ sources:
     max_pages: 6       # documents feed pages of 500
     max_details: 800   # detail calls, highest-signal document types first
 
-  # Generic RSS/Atom example. Must point to an allowed domain.
-  - id: enisa_news
-    name: ENISA – News
-    type: rss
+  - id: ep_committees
+    name: European Parliament – Committee amendments (ITRE, IMCO, LIBE; Open Data API)
+    type: ep_committees
     tier: official
-    enabled: false   # enable after confirming the feed URL
-    url: https://www.enisa.europa.eu/news/rss
+    enabled: true
+    endpoint: https://data.europarl.europa.eu/api/v2
+    committees: [ITRE, IMCO, LIBE]   # industry/telecoms/energy, internal market, civil liberties
+    # Doc-type filter. Amendments are grouped into one item per amended draft;
+    # draft reports and opinions already come in through ep_procedures. Other
+    # committee types can be added, e.g. OPINION_LETTER_PARLIAMENTARY_COMMITTEE.
+    document_types: [AMENDMENT_LIST]
+    max_pages: 6
+    max_details: 300
+
+  - id: enisa_publications
+    name: ENISA – Publications (reports, technical guidance, advisories)
+    type: enisa_publications
+    tier: official
+    enabled: true
+    url: https://www.enisa.europa.eu/publications   # no official RSS; listing is newest first
+    max_pages: 3   # 10 per page; corporate documents (work programmes, annual reports) are dropped
+
+  # Council of the EU meeting agendas: not covered. consilium.europa.eu answers every
+  # automated request with a browser check (Cloudflare challenge, checked Dec 2026),
+  # and the Council's open data offers no meetings dataset.
+
+  # Generic RSS/Atom source type: any feed on an allowed domain, e.g.
+  # - id: example_feed
+  #   name: Example agency – News
+  #   type: rss
+  #   tier: official
+  #   url: https://www.example.europa.eu/feed.xml
