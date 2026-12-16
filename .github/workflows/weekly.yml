@@ -2,7 +2,9 @@ name: Weekly brief
 
 on:
   schedule:
-    - cron: "0 7 * * 5"   # Fridays 07:00 UTC (08:00 CET)
+    # Every weekday at 07:00 UTC (08:00 CET). Each client picks up to 3 alert days in its profile
+    # (alert_days, default Friday); on a day when no client is due, the job stops after one check.
+    - cron: "0 7 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -40,7 +42,17 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Any client due today?
+        id: due
+        env:
+          PYTHONPATH: src
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then echo "any=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          due=$(python -m triage.cli due)
+          echo "Clients due today: ${due:-none}"
+          if [ -n "$due" ]; then echo "any=true" >> "$GITHUB_OUTPUT"; else echo "any=false" >> "$GITHUB_OUTPUT"; fi
       - name: Install Claude Code (only when the subscription token is set)
+        if: ${{ steps.due.outputs.any == 'true' }}
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
@@ -51,14 +63,14 @@ jobs:
             echo "No CLAUDE_CODE_OAUTH_TOKEN secret: skipping."
           fi
       - name: Fetch
-        if: ${{ inputs.mode != 'eval' }}
+        if: ${{ steps.due.outputs.any == 'true' && inputs.mode != 'eval' }}
         env:
           PYTHONPATH: src
         run: |
           python -m triage.cli fetch ${{ inputs.lookback_days && format('--lookback-days {0}', inputs.lookback_days) || '' }}
           python -m triage.cli texts
       - name: Classify and write brief
-        if: ${{ github.event_name == 'schedule' || inputs.mode == 'run' }}
+        if: ${{ steps.due.outputs.any == 'true' && (github.event_name == 'schedule' || inputs.mode == 'run') }}
         env:
           PYTHONPATH: src
           # Provider is picked from whichever secret exists: CLAUDE_CODE_OAUTH_TOKEN (Claude Pro/Max
@@ -71,7 +83,7 @@ jobs:
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
         run: |
           python -m triage.cli classify ${{ inputs.limit && format('--limit {0}', inputs.limit) || '' }}
-          python -m triage.cli brief
+          python -m triage.cli brief ${{ github.event_name == 'schedule' && '--due-only' || '' }}
       - name: Re-classify the labelled items and score them
         if: ${{ inputs.mode == 'eval' }}
         env:
