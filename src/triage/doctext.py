@@ -138,7 +138,7 @@ EP_MARKERS = ("The European Parliament,", "MOTION FOR A EUROPEAN PARLIAMENT RESO
 def ep_text(item: Item) -> str | None:
     url = item.extra.get("docx")
     if not url:
-        d = get_json(f"{EP_API}/documents/{item.external_id}", params={"format": "application/ld+json", "language": "en"})
+        d = get_json(f"{EP_API}/documents/{item.extra.get('document') or item.external_id}", params={"format": "application/ld+json", "language": "en"})
         data = d.get("data") or []
         url = ep_docx_url(data[0]) if data else None
     if not url:
@@ -154,7 +154,8 @@ def ep_text(item: Item) -> str | None:
     return excerpt(text)
 
 
-FETCHERS = {"eurlex_preparatory": eurlex_text, "have_your_say": hys_text, "ep_procedures": ep_text}
+FETCHERS = {"eurlex_preparatory": eurlex_text, "have_your_say": hys_text, "ep_procedures": ep_text,
+            "ep_committees": ep_text}
 
 
 def fetch_text(item: Item) -> str | None:

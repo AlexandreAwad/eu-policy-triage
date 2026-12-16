@@ -17,7 +17,8 @@ COLUMNS = [  # (header, width)
     ("uid", 18), ("source", 16), ("published", 11), ("doc_type", 28), ("title", 70),
     ("link", 14), ("context", 50), ("label_relevant", 15), ("label_urgency", 15), ("notes", 40),
 ]
-SOURCE_SHORT = {"eurlex_preparatory": "EUR-Lex", "have_your_say": "Have Your Say", "ep_procedures": "EP documents"}
+SOURCE_SHORT = {"eurlex_preparatory": "EUR-Lex", "have_your_say": "Have Your Say", "ep_procedures": "EP documents",
+                "ep_committees": "EP committees", "enisa_publications": "ENISA"}
 
 # Broad terms used ONLY to make sure the sample is not 95% obviously irrelevant
 # (agriculture, fisheries...). Wider than the client's topics on purpose, so the

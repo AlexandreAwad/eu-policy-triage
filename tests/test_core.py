@@ -10,7 +10,7 @@ import pytest
 from triage.classifier import Classifier, GeminiBackend, QuotaExhausted
 from triage.evaluate import score
 from triage.models import Item, Urgency, Verdict
-from triage.sources import ep_procedures, eurlex, have_your_say, rss
+from triage.sources import enisa, ep_committees, ep_procedures, eurlex, have_your_say, rss
 
 SRC = {"id": "s", "name": "Test source", "tier": "official"}
 SINCE = date(2026, 12, 4)
@@ -452,3 +452,102 @@ def test_onboarding_tick_boxes_replace_typing():
                                   exclusions=["Food and agriculture", "Energy and climate"], not_interested_in=""))
     assert p["description"] == "Company (medium size), based in Denmark. It builds or uses AI systems."
     assert p["not_interested_in"] == "Food and agriculture."  # a picked sector can't also be excluded
+
+
+def test_ep_committees_feed_keeps_watched_committees_and_types():
+    am = "def/ep-document-types/AMENDMENT_LIST"
+    feed = {"data": [
+        {"identifier": "ITRE-AM-798562", "work_type": am},
+        {"identifier": "AFET-AM-798552", "work_type": am},                       # committee not watched
+        {"identifier": "LIBE-PR-799000", "work_type": "def/ep-document-types/REPORT_PARLIAMENTARY_COMMITTEE_DRAFT"},
+        {"identifier": "A-10-2026-0306-AM-001-001", "work_type": am},            # plenary amendment
+        {"identifier": "ITRE-AM-798562", "work_type": am},
+    ]}
+    assert ep_committees.parse_feed(feed) == [("ITRE-AM-798562", "AMENDMENT_LIST")]
+    assert ep_committees.parse_feed(feed, ["libe"], ["REPORT_PARLIAMENTARY_COMMITTEE_DRAFT"]) == [
+        ("LIBE-PR-799000", "REPORT_PARLIAMENTARY_COMMITTEE_DRAFT")]
+
+
+def _am(ident, first, last, issued, target="ITRE-PR-791994"):
+    # Shape as returned by api/v2/documents/{id}?language=en for an amendment list (checked live, Dec 2026).
+    title = f"AMENDMENTS {first} - {last} - Draft report Digital networks (Digital Networks Act)"
+    en = {"language": "http://publications.europa.eu/resource/authority/language/ENG", "title": {"en": title},
+          "title_alternative": {"en": f"AMENDMENTS -  {first} - {last} - Draft report - X - (PE791.994v01-00) - "
+                                      "Digital networks - (COM(2026)0016 \u2013 2026/0013(COD)) - "},
+          "is_embodied_by": [{"is_exemplified_by": f"distribution/reds_iCmDoc_Amd/{ident}/{ident}_en.docx",
+                              "issued": f"{issued}T11:04:24+01:00"}]}
+    return {"id": f"eli/dl/doc/{ident}", "work_type": "def/ep-document-types/AMENDMENT_LIST",
+            "foresees_change_of": f"eli/dl/doc/{target}", "title_dcterms": {"en": title},
+            "is_realized_by": [en] if issued else []}
+
+
+def test_ep_committees_groups_amendments_per_draft():
+    ms = [ep_committees.parse_amendment(d) for d in (
+        _am("ITRE-AM-798563", 731, 900, "2026-12-08"),
+        _am("ITRE-AM-798562", 566, 730, "2026-12-01"),                           # older batch, same draft
+        _am("ITRE-AM-798570", 1, 20, None),                                      # no English version yet
+        _am("LIBE-AM-799712", 1, 50, "2026-11-20", target="LIBE-PA-796307"),     # whole draft out of window
+    )]
+    assert ms[0]["subject"] == "Digital networks (Digital Networks Act)" and ms[0]["procedure"] == "2026/0013(COD)"
+    items = ep_committees.group_amendments(ms, SRC, SINCE)
+    assert len(items) == 1
+    it = items[0]
+    assert it.title == "ITRE amendments 1-900 to the draft report: Digital networks (Digital Networks Act)"
+    assert it.published == "2026-12-08" and it.doc_type == "European Parliament – ITRE amendments to draft report"
+    assert it.url.endswith("reference=2026/0013(COD)")
+    assert it.extra["amendment_documents"] == ["ITRE-AM-798562", "ITRE-AM-798563", "ITRE-AM-798570"]
+    assert it.extra["document"] == "ITRE-PR-791994" and it.extra["docx"].endswith("ITRE-AM-798563_en.docx")
+    assert it.external_id == "ITRE-PR-791994:ITRE-AM-798570"   # new batches next week give a new item
+
+
+ENISA_PAGE = """<html><body>
+<div class=" item-card enisa-card"><h3><a href="/publications/featured-only ">Featured card, ignored</a></h3>
+<p class="metadata"><span class="date"><time datetime="2026-12-11T10:00:00+02:00">11 Dec 2026</time></span></p></div>
+<div class="publications-list view">
+<div class="view-content">
+<div class="publications-item"><div class="publication-image"><a href="/publications/firewall-market "><img src="x.png"/></a></div>
+<div class="publication-content">
+  <h3><a href="/publications/firewall-market " aria-label=" Firewall ">Firewall - Cybersecurity Market Analysis </a></h3>
+  <p class="metadata"><span class="date"><time datetime="2026-12-10T16:17:02+02:00" class="datetime">10 Dec 2026</time></span></p>
+  <div class="content"><p>The focus of this report is firewalls.<br>It supports the CRA&nbsp;work.</p></div>
+  <div class="related-topics"><div class="item-list"><ul>
+    <li><a href="/topics/product-security" hreflang="en">Product Security</a></li><li><a href="/topics/market">Market</a></li>
+  </ul></div><a href="/audience/private-sector">Private Sector</a></div>
+</div></div>
+<div class="publications-item"><div class="publication-content">
+  <h3><a href="/publications/spd-2027-2029">ENISA Single Programming Document 2027-2029</a></h3>
+  <p class="metadata"><span class="date"><time datetime="2026-12-09T09:00:00+02:00">9 Dec 2026</time></span></p>
+  <div class="content"><p>Work programme.</p></div>
+</div></div>
+<div class="publications-item"><div class="publication-content">
+  <h3><a href="/publications/old-report">Old report</a></h3>
+  <p class="metadata"><span class="date"><time datetime="2026-11-16T11:00:00+02:00">16 Nov 2026</time></span></p>
+</div></div>
+</div></div></body></html>"""
+
+
+def test_enisa_listing_parses_filters_corporate_and_old():
+    items, done = enisa.parse(ENISA_PAGE, SRC, SINCE)
+    assert done  # reached items older than the window: stop paging
+    assert [i.title for i in items] == ["Firewall - Cybersecurity Market Analysis"]
+    it = items[0]
+    assert it.url == "https://www.enisa.europa.eu/publications/firewall-market"
+    assert it.external_id == "firewall-market" and it.published == "2026-12-10"
+    assert it.summary == "The focus of this report is firewalls. It supports the CRA work."
+    assert it.extra["topics"] == "Product Security, Market"
+    assert enisa.is_corporate("Consolidated Annual Activity Report 2025")
+    assert not enisa.is_corporate("ENISA Threat Landscape 2026")
+
+
+def test_enisa_fetch_pages_until_window_passed(monkeypatch):
+    calls = []
+    newer = ENISA_PAGE.replace("2026-11-16", "2026-12-05")  # whole first page inside the window
+
+    def fake_get_text(url, params=None):
+        calls.append(params)
+        return newer if not params else ENISA_PAGE
+
+    monkeypatch.setattr(enisa, "get_text", fake_get_text)
+    items = enisa.fetch({**SRC, "max_pages": 5}, SINCE)
+    assert calls == [None, {"page": 1}]
+    assert [i.external_id for i in items] == ["firewall-market", "old-report"]
