@@ -25,6 +25,26 @@ ORG_TYPES = ["Company", "Trade or industry association", "NGO or civil society o
 INDIVIDUAL_ROLES = ["Citizen who wants to have a say", "Student or researcher", "Journalist or writer",
                     "Professional following my field"]
 
+COUNTRIES = ["Austria", "Belgium", "Bulgaria", "Croatia", "Cyprus", "Czechia", "Denmark", "Estonia", "Finland",
+             "France", "Germany", "Greece", "Hungary", "Ireland", "Italy", "Latvia", "Lithuania", "Luxembourg",
+             "Malta", "Netherlands", "Poland", "Portugal", "Romania", "Slovakia", "Slovenia", "Spain", "Sweden",
+             "Outside the EU"]
+SIZES = ["Micro (under 10 people)", "Small (10-49)", "Medium (50-249)", "Large (250+)"]
+# Facts that change which EU rules apply. Ticked boxes become sentences in the description,
+# so the classifier gets the same signal a typed description would give.
+BUSINESS_FACTS = {
+    "Builds or uses AI systems": "It builds or uses AI systems.",
+    "Makes software or connected (digital) products": "It makes software or connected products.",
+    "Handles personal data at scale": "It handles personal data at scale.",
+    "Handles health data": "It handles health data.",
+    "Sells to public administrations": "It sells to public administrations.",
+    "Sells to consumers": "It sells to consumers.",
+    "Runs critical infrastructure or essential services": "It runs critical infrastructure or essential services.",
+    "Operates in several EU countries": "It operates in several EU countries.",
+    "Exports outside the EU or imports into it": "It trades across the EU's external border.",
+    "Receives or applies for EU funding": "It receives or applies for EU funding.",
+}
+
 # Weekdays only: the EU institutions publish on working days, and the job runs Monday to Friday.
 DAYS = ("mon", "tue", "wed", "thu", "fri")
 DAY_NAMES = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday", "fri": "Friday"}
@@ -183,8 +203,9 @@ def _clean(lines: list[str]) -> list[str]:
 
 
 def build_profile(answers: dict) -> dict:
-    """answers keys: user_type, name, country, about, org_type (business) or role (individual),
-    sectors (catalogue keys), interests (named files, already edited), not_interested_in, alert_days."""
+    """answers keys: user_type, name, country, org_type + size + facts (business) or role (individual),
+    about (optional free text), sectors (catalogue keys), interests (named files, already edited),
+    exclusions (catalogue keys to leave out), not_interested_in (optional free text), alert_days."""
     user_type = answers.get("user_type")
     if user_type not in USER_TYPES:
         raise OnboardingError("Choose whether this is for an organisation or for yourself.")
@@ -201,7 +222,10 @@ def build_profile(answers: dict) -> dict:
 
     if user_type == "business":
         org_type = answers.get("org_type") or ORG_TYPES[0]
-        description = f"{org_type}{where}. {about}".strip()
+        size = answers.get("size")
+        facts = " ".join(BUSINESS_FACTS[f] for f in answers.get("facts") or [] if f in BUSINESS_FACTS)
+        head = org_type + (f" ({size.split(' (')[0].lower()} size)" if size else "")
+        description = " ".join(x for x in (f"{head}{where}.", facts, about) if x)
         urgency = DEFAULT_URGENCY
     else:
         role = answers.get("role") or INDIVIDUAL_ROLES[0]
@@ -220,7 +244,9 @@ def build_profile(answers: dict) -> dict:
         "description": description,
         "policy_interests": interests,
     }
-    not_interested = " ".join((answers.get("not_interested_in") or "").split())
+    excluded = [x for x in (answers.get("exclusions") or []) if x in catalogue(user_type) and x not in sectors]
+    typed = " ".join((answers.get("not_interested_in") or "").split())
+    not_interested = " ".join(x for x in ((", ".join(excluded) + ".") if excluded else "", typed) if x)
     if not_interested:
         profile["not_interested_in"] = not_interested
     profile["urgency_guide"] = urgency

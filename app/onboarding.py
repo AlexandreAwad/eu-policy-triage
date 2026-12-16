@@ -35,14 +35,28 @@ user_type = "business" if who == "An organisation" else "individual"
 # 2. About ---------------------------------------------------------------------------------------
 st.header("2. About " + ("the organisation" if user_type == "business" else "you"))
 answers: dict = {"user_type": user_type}
+
+
+def other_box(label: str, key: str, placeholder: str = "") -> str:
+    """Tick boxes cover the usual answers; free text only opens when 'Other' is ticked."""
+    if st.checkbox(label, key=f"other:{key}"):
+        return st.text_area(label, key=f"text:{key}", placeholder=placeholder, label_visibility="collapsed")
+    return ""
+
+
 if user_type == "business":
     answers["name"] = st.text_input("Organisation name")
-    answers["org_type"] = st.selectbox("Type", ob.ORG_TYPES)
-    answers["country"] = st.text_input("Country of headquarters (optional)")
-    answers["about"] = st.text_area(
-        "What does it do? (2-4 sentences)",
-        placeholder="Sector, size, products or services, customers, anything that changes which EU rules apply "
-                    "(e.g. uses AI, handles health data, sells to public administrations).")
+    c1, c2 = st.columns(2)
+    answers["org_type"] = c1.selectbox("Type", ob.ORG_TYPES)
+    answers["size"] = c2.selectbox("Size", ob.SIZES, index=None, placeholder="Choose (optional)")
+    answers["country"] = st.selectbox("Country of headquarters", ob.COUNTRIES, index=None,
+                                      placeholder="Choose (optional)")
+    st.write("Tick what applies (these change which EU rules matter):")
+    cols = st.columns(2)
+    answers["facts"] = [f for n, f in enumerate(ob.BUSINESS_FACTS)
+                        if cols[n % 2].checkbox(f, key=f"fact:{f}")]
+    answers["about"] = other_box("Other: describe something else", "about",
+                                 "e.g. Builds offshore wind farms in the North Sea.")
     with st.expander("Or start from a document (annual report, client brief)"):
         st.write("The model reads the PDF and suggests a description and EU files. You still review everything "
                  "below. Needs an LLM key in your environment (e.g. GEMINI_API_KEY).")
@@ -67,8 +81,9 @@ if user_type == "business":
 else:
     answers["name"] = st.text_input("Your name (or a nickname)")
     answers["role"] = st.selectbox("Which describes you best?", ob.INDIVIDUAL_ROLES)
-    answers["country"] = st.text_input("Country you live in (optional)")
-    answers["about"] = st.text_area("Anything else that shapes what you want to follow? (optional)")
+    answers["country"] = st.selectbox("Country you live in", ob.COUNTRIES, index=None,
+                                      placeholder="Choose (optional)")
+    answers["about"] = other_box("Other: anything else that shapes what you follow", "about")
     draft = None
 
 # 3. Interests -----------------------------------------------------------------------------------
@@ -82,12 +97,19 @@ if draft:
 for sector in answers["sectors"]:
     st.subheader(sector)
     picked += [f for f in cat[sector] if st.checkbox(f, value=True, key=f"{sector}:{f}")]
-extra = st.text_area("Add your own EU files or angles (one per line)",
-                     placeholder="e.g. Cyber Resilience Act: vulnerability reporting deadlines")
+extra = other_box("Other: add EU files or angles of your own", "interests",
+                  "One per line, e.g. Cyber Resilience Act: vulnerability reporting deadlines")
 answers["interests"] = picked + extra.splitlines()
-answers["not_interested_in"] = st.text_area(
-    "Anything you do NOT want to hear about? (optional, cuts false alarms)",
-    value=(draft or {}).get("not_interested_in", ""))
+
+st.subheader("Leave out")
+st.caption("Ticked areas are dropped from your brief. Nothing is pre-ticked: an excluded area can hide an "
+           "indirect effect (e.g. a health rule that applies to software makers).")
+rest = [c for c in cat if c not in answers["sectors"]]
+cols = st.columns(2)
+answers["exclusions"] = [c for n, c in enumerate(rest) if cols[n % 2].checkbox(c, key=f"excl:{c}")]
+answers["not_interested_in"] = other_box("Other: something else to leave out", "exclude")
+if draft and not answers["not_interested_in"]:
+    answers["not_interested_in"] = draft["not_interested_in"]
 
 # 4. Alert days ----------------------------------------------------------------------------------
 st.header("4. When do you want your brief?")

@@ -443,3 +443,12 @@ def test_brief_due_only_writes_one_file_per_alert_day(tmp_path, monkeypatch):
     assert [p.as_posix() for p in paths] == ["briefs/nordwind-energy/2026-W51-thu.md"]
     text = paths[0].read_text()
     assert "Fetched Wednesday" in text and "Fetched Monday" not in text  # Monday's brief already had it
+
+
+def test_onboarding_tick_boxes_replace_typing():
+    from triage import onboarding as ob
+
+    p = ob.build_profile(_answers(about="", size="Medium (50-249)", facts=["Builds or uses AI systems", "bogus"],
+                                  exclusions=["Food and agriculture", "Energy and climate"], not_interested_in=""))
+    assert p["description"] == "Company (medium size), based in Denmark. It builds or uses AI systems."
+    assert p["not_interested_in"] == "Food and agriculture."  # a picked sector can't also be excluded
