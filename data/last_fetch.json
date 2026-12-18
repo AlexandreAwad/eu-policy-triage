@@ -1,12 +1,14 @@
 {
-  "date": "2026-12-11",
-  "since": "2026-11-11",
+  "date": "2026-12-18",
+  "since": "2026-12-11",
   "sources": {
-    "eurlex_preparatory": "ok: 67 items",
-    "have_your_say": "ok: 37 items",
-    "ep_procedures": "ok: 214 items"
+    "eurlex_preparatory": "ok: 25 items",
+    "have_your_say": "ok: 40 items",
+    "ep_procedures": "ok: 104 items",
+    "ep_committees": "ok: 6 items",
+    "enisa_publications": "ok: 0 items"
   },
-  "fetched": 318,
+  "fetched": 175,
   "dropped_not_allowlisted": 0,
-  "new": 269
+  "new": 134
 }
