@@ -354,6 +354,106 @@ def test_gemini_backend_retries_after_timeout():
     assert b("x").relevant is False
 
 
+def _answers(**kw):
+    base = dict(user_type="business", name="Nordwind Energy", org_type="Company", country="Denmark",
+                about="Builds offshore wind farms.", sectors=["Energy and climate"],
+                interests=["Renewable Energy Directive: permitting", " ", "Renewable Energy Directive: permitting"],
+                not_interested_in="Fisheries.", alert_days=["thu", "mon"])
+    return {**base, **kw}
+
+
+def test_onboarding_builds_a_profile_the_classifier_can_use():
+    from triage import onboarding as ob
+    from triage.clients import for_prompt
+
+    p = ob.build_profile(_answers())
+    assert p["enabled"] is True and p["user_type"] == "business"
+    assert p["alert_days"] == ["mon", "thu"]  # week order
+    assert p["policy_interests"] == ["Renewable Energy Directive: permitting"]  # blanks and dupes dropped
+    assert p["description"].startswith("Company, based in Denmark.")
+    seen = for_prompt(p)
+    assert set(seen) == {"name", "description", "policy_interests", "not_interested_in", "urgency_guide"}
+
+
+def test_onboarding_individual_gets_consultation_urgency():
+    from triage import onboarding as ob
+
+    p = ob.build_profile(_answers(user_type="individual", name="Ana", role="Student or researcher",
+                                  sectors=["Privacy and online rights", "Energy and climate"]))
+    assert "Have Your Say" in p["urgency_guide"]["act_now"]
+    assert "Not a company" in p["description"]
+    assert "Privacy and online rights" in p["onboarded"] and "Energy and climate" not in p["onboarded"]
+
+
+@pytest.mark.parametrize("bad", [dict(alert_days=[]), dict(alert_days=["mon", "tue", "wed", "thu"]),
+                                 dict(alert_days=["sun"]), dict(interests=[""]), dict(name=" "),
+                                 dict(user_type="robot")])
+def test_onboarding_rejects_bad_answers(bad):
+    from triage import onboarding as ob
+
+    with pytest.raises(ob.OnboardingError):
+        ob.build_profile(_answers(**bad))
+
+
+def test_alert_schedule_and_brief_window():
+    from triage import onboarding as ob
+
+    mon, thu, fri, sat = date(2026, 12, 14), date(2026, 12, 17), date(2026, 12, 18), date(2026, 12, 19)
+    legacy = {"name": "SecureCo"}  # no alert_days: Friday, 7-day window as before
+    assert ob.is_due(legacy, fri) and not ob.is_due(legacy, thu) and ob.window_days(legacy, fri) == 7
+    two = {"alert_days": ["mon", "thu"]}
+    assert ob.is_due(two, mon) and ob.is_due(two, thu) and not ob.is_due(two, fri) and not ob.is_due(two, sat)
+    assert ob.window_days(two, thu) == 3 and ob.window_days(two, mon) == 4  # Fri-Mon, Tue-Thu
+    assert ob.window_days({"alert_days": ["mon", "wed", "fri"]}, fri) == 2
+
+
+def test_save_profile_never_overwrites_silently(tmp_path, monkeypatch):
+    from triage import clients
+    from triage import onboarding as ob
+
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path)
+    p = ob.build_profile(_answers())
+    path = ob.save_profile(p)
+    assert path.name == "nordwind-energy.yaml"
+    assert clients.load_clients()["nordwind-energy"]["alert_days"] == ["mon", "thu"]
+    with pytest.raises(ob.OnboardingError):
+        ob.save_profile(p)
+    ob.save_profile(p, overwrite=True)
+
+
+def test_brief_due_only_writes_one_file_per_alert_day(tmp_path, monkeypatch):
+    from triage import cli, clients, store
+    from triage import onboarding as ob
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path / "clients")
+    monkeypatch.setattr(store, "DATA", tmp_path / "data")
+    ob.save_profile(ob.build_profile(_answers()))  # Mon + Thu
+    ob.save_profile(ob.build_profile(_answers(name="Weekly Co", alert_days=["fri"])))
+    thu = date(2026, 12, 17)
+    old = item(external_id="old", title="Fetched Monday")
+    old.extra["fetched_on"] = "2026-12-14"
+    new = item(external_id="new", title="Fetched Wednesday")
+    new.extra["fetched_on"] = "2026-12-16"
+    store.save_items([old, new])
+    store.save_verdicts([{"uid": i.uid, "client": "nordwind-energy", "relevant": True, "urgency": "monitor",
+                          "reason": "r", "prompt_version": "v2"} for i in (old, new)])
+    assert cli.cmd_due(thu) == ["nordwind-energy"]
+    paths = cli.cmd_brief(thu, due_only=True)
+    assert [p.as_posix() for p in paths] == ["briefs/nordwind-energy/2026-W51-thu.md"]
+    text = paths[0].read_text()
+    assert "Fetched Wednesday" in text and "Fetched Monday" not in text  # Monday's brief already had it
+
+
+def test_onboarding_tick_boxes_replace_typing():
+    from triage import onboarding as ob
+
+    p = ob.build_profile(_answers(about="", size="Medium (50-249)", facts=["Builds or uses AI systems", "bogus"],
+                                  exclusions=["Food and agriculture", "Energy and climate"], not_interested_in=""))
+    assert p["description"] == "Company (medium size), based in Denmark. It builds or uses AI systems."
+    assert p["not_interested_in"] == "Food and agriculture."  # a picked sector can't also be excluded
+
+
 def test_ep_committees_feed_keeps_watched_committees_and_types():
     am = "def/ep-document-types/AMENDMENT_LIST"
     feed = {"data": [

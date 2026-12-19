@@ -1,0 +1,3 @@
+# Only for the onboarding app (streamlit run app/onboarding.py); the weekly job does not need it.
+-r requirements.txt
+streamlit>=1.40,<2

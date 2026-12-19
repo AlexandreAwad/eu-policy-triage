@@ -70,9 +70,13 @@ def load_clients(only: str | None = None, include_disabled: bool = False) -> dic
     return out
 
 
+# Fields that steer scheduling or record provenance; the classifier never sees them.
+BOOKKEEPING = {"enabled", "generated_from", "evidence", "alert_days", "onboarded", "user_type"}
+
+
 def for_prompt(profile: dict) -> dict:
     """The part of a profile the classifier sees (drop bookkeeping fields)."""
-    return {k: v for k, v in profile.items() if k not in {"enabled", "generated_from", "evidence"}}
+    return {k: v for k, v in profile.items() if k not in BOOKKEEPING}
 
 
 def pdf_text(path: Path, limit: int = MAX_PDF_CHARS) -> str:

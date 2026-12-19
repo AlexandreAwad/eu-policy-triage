@@ -33,6 +33,20 @@ python -m triage.cli new-client path/to/client-brief.pdf
 ```
 The model reads the first ~30,000 characters and drafts `config/clients/<name>.yaml`: description, the EU files the client must follow, what is out of scope, and the quotes from the document that justify each interest. The draft is saved with `enabled: false`. **A person reads and corrects it, then sets `enabled: true`**: the profile drives every verdict, so a wrong interest list silently skews the whole brief. Each enabled client gets its own classification and brief, so every client multiplies the weekly model calls.
 
+## Onboarding form
+A short form builds a profile without editing YAML. It runs locally:
+```bash
+pip install -r requirements-ui.txt
+streamlit run app/onboarding.py
+```
+1. **Who is it for:** an organisation (company, association, NGO, or a client you advise) or an individual.
+2. **About:** name, type, country, a few lines on what the organisation does. Organisations can instead upload a PDF and reuse the profile drafter above.
+3. **Interests:** pick sectors (organisations) or topics (individuals); each one pre-ticks named EU files with the angle that matters, which you untick, edit or add to. Named files, not bare sectors, because that is what the classifier reasons from.
+4. **Alert days:** up to 3 weekdays. Each brief covers what was published since the previous one.
+5. **Review:** shows exactly what the classifier will read, then writes `config/clients/<id>.yaml` (never over an existing profile unless you tick "replace"). Commit and push it.
+
+For individuals, "act now" means a Have Your Say consultation they can still answer closes within 14 days, since any EU resident can respond. Profiles for individuals are not covered by the evaluation yet.
+
 ## Run it locally
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -54,7 +68,7 @@ python -m pytest -q
 On Windows PowerShell, set variables with `$env:PYTHONPATH='src'` and `$env:GEMINI_API_KEY='...'`.
 
 ## Automation
-`.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It uses **Gemini by default** (free, chosen after the eval: precision 75% vs 43%), so the weekly run does not use the Claude plan. To use Claude instead, set the repo variable `TRIAGE_PROVIDER` to `claude-code` or `anthropic`. Providers and their secrets:
+`.github/workflows/weekly.yml` runs every **weekday at 07:00 UTC** and works only on days when at least one client is due (`alert_days` in its profile, default Friday; `python -m triage.cli due` lists them). It fetches, classifies and writes the brief for the clients due that day, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It uses **Gemini by default** (free, chosen after the eval: precision 75% vs 43%), so the weekly run does not use the Claude plan. To use Claude instead, set the repo variable `TRIAGE_PROVIDER` to `claude-code` or `anthropic`. Providers and their secrets:
 
 | Secret | Provider | Cost |
 | - | - | - |

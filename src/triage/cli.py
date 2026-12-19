@@ -4,6 +4,8 @@
   python -m triage.cli texts          # download a bounded excerpt of each new document (data/texts.jsonl)
   python -m triage.cli classify       # LLM verdicts per client for this week's items (Claude subscription, Anthropic API or free Gemini tier)
   python -m triage.cli brief          # write briefs/<client>/YYYY-Www.md
+  python -m triage.cli brief --due-only   # only clients whose alert day is today (what the scheduled job runs)
+  python -m triage.cli due            # list clients whose alert day is today (the job skips the run if none)
   python -m triage.cli run            # fetch + texts + classify + brief (what the weekly job runs)
   python -m triage.cli new-client company.pdf   # draft config/clients/<name>.yaml from an annual report or client brief
   python -m triage.cli label-sheet --sample 100   # blind sheet eval/labels.xlsx for hand labelling
@@ -27,6 +29,7 @@ from .brief import render
 from .clients import load_clients
 from .dedupe import canonical_map
 from .evaluate import LABELS, load_labels, score
+from .onboarding import DAYS, alert_days, is_due, window_days
 from .sources import fetch_all
 
 log = logging.getLogger("triage")
@@ -87,8 +90,8 @@ def cmd_texts(today: date, uids: set[str] | None = None) -> int:
     return len(todo)
 
 
-def _week_items(items: dict, today: date) -> dict:
-    week_start = (today - timedelta(days=6)).isoformat()
+def _week_items(items: dict, today: date, days: int = 7) -> dict:
+    week_start = (today - timedelta(days=days - 1)).isoformat()
     return {uid: it for uid, it in items.items() if (it.extra.get("fetched_on") or "") >= week_start}
 
 
@@ -145,24 +148,37 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
     return total
 
 
-def cmd_brief(today: date, client: str | None = None) -> list[Path]:
-    week_start = today - timedelta(days=6)
-    items = _week_items(store.load_items(), today)
-    canon = canonical_map(list(items.values()))
-    variants: dict[str, int] = {}
-    for uid, c in canon.items():
-        variants[c] = variants.get(c, 0) + 1
+def cmd_due(today: date) -> list[str]:
+    """Client ids whose alert day is today. Printed one per line for the workflow."""
+    due = [cid for cid, p in load_clients().items() if is_due(p, today)]
+    print("\n".join(due))
+    return due
+
+
+def cmd_brief(today: date, client: str | None = None, due_only: bool = False) -> list[Path]:
+    """One brief per client. A client with several alert days a week gets one brief per alert day,
+    covering the days since its previous one; with a single day it covers the last 7 days."""
+    all_items = store.load_items()
     status_path = Path("data/last_fetch.json")
     status = json.loads(status_path.read_text())["sources"] if status_path.exists() else {}
     iso = today.isocalendar()
     paths = []
     for cid, profile in load_clients(client).items():
+        if due_only and not is_due(profile, today):
+            continue
+        days = window_days(profile, today) if is_due(profile, today) else 7
+        items = _week_items(all_items, today, days)
+        canon = canonical_map(list(items.values()))
+        variants: dict[str, int] = {}
+        for uid, c in canon.items():
+            variants[c] = variants.get(c, 0) + 1
         verdicts = store.load_client_verdicts(cid)
         window = [(it, verdicts[uid]) for uid, it in items.items() if uid in verdicts and canon[uid] == uid]
-        path = Path("briefs") / cid / f"{iso.year}-W{iso.week:02d}.md"
+        suffix = f"-{DAYS[today.weekday()]}" if len(alert_days(profile)) > 1 and is_due(profile, today) else ""
+        path = Path("briefs") / cid / f"{iso.year}-W{iso.week:02d}{suffix}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(render(window, week_start, today, profile["name"], status, len(items), variants),
-                        encoding="utf-8")
+        path.write_text(render(window, today - timedelta(days=days - 1), today, profile["name"], status,
+                               len(items), variants), encoding="utf-8")
         log.info("Wrote %s", path)
         paths.append(path)
     return paths
@@ -218,9 +234,10 @@ def cmd_eval(today: date, prompt_version: str | None = None, labels_path: str | 
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="triage")
-    p.add_argument("command", choices=["fetch", "texts", "classify", "brief", "run", "new-client", "label-sheet", "eval"])
+    p.add_argument("command", choices=["fetch", "texts", "classify", "brief", "due", "run", "new-client", "label-sheet", "eval"])
     p.add_argument("path", nargs="?", help="new-client: PDF (or .txt/.md) about the client")
     p.add_argument("--client", help="Only this client id (file name in config/clients/, without .yaml)")
+    p.add_argument("--due-only", action="store_true", help="brief: only clients whose alert day is today")
     p.add_argument("--eval-items", action="store_true", help="classify: only the items labelled in eval/labels.xlsx")
     p.add_argument("--prompt-version", help="eval: score only verdicts from this prompt version (v1 = title only)")
     p.add_argument("--labels", help="eval: another label file, e.g. eval/labels_blind_v1.xlsx")
@@ -238,7 +255,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.command == "classify":
         cmd_classify(today, a.limit, a.client, a.eval_items)
     elif a.command == "brief":
-        cmd_brief(today, a.client)
+        cmd_brief(today, a.client, a.due_only)
+    elif a.command == "due":
+        cmd_due(today)
     elif a.command == "run":
         cmd_fetch(today, a.lookback_days)
         cmd_texts(today)
