@@ -23,10 +23,9 @@ import os
 import re
 import zipfile
 
-import requests
-
 from .models import Item
-from .sources.http import HEADERS, TIMEOUT, get_json
+from .sources.ep_procedures import ep_docx_url
+from .sources.http import HEADERS, get, get_json
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +34,6 @@ MAX_DOWNLOAD = 3_000_000  # bytes; the memorandum is at the start, so stop early
 CELLAR = "https://publications.europa.eu/resource/celex/{celex}"
 HYS_DETAIL = "https://ec.europa.eu/info/law/better-regulation/brpapi/groupInitiatives/{id}"
 EP_API = "https://data.europarl.europa.eu/api/v2"
-EP_FILES = "https://data.europarl.europa.eu/"
 
 
 def clean(text: str) -> str:
@@ -72,9 +70,9 @@ def excerpt(text: str, start_markers: tuple[str, ...] = (), limit: int | None = 
 
 def _download(url: str, accept: str | None = None) -> tuple[bytes, str]:
     headers = {**HEADERS, **({"Accept": accept, "Accept-Language": "eng"} if accept else {})}
-    with requests.get(url, headers=headers, timeout=TIMEOUT, stream=True) as r:
-        if r.status_code != 300:
-            r.raise_for_status()
+    # Same backoff as the API calls: the EP file server answers bursts with 429.
+    # Cellar's "300 Multiple Choices" is not an error, so it passes through.
+    with get(url, None, headers, stream=True) as r:
         chunks, size = [], 0
         for chunk in r.iter_content(65536):
             chunks.append(chunk)
@@ -119,18 +117,6 @@ def hys_text(item: Item) -> str | None:
 
 
 # ---- European Parliament ------------------------------------------------------------------
-
-def ep_docx_url(detail: dict) -> str | None:
-    """English DOCX manifestation from an /documents/{id} detail record."""
-    for e in detail.get("is_realized_by") or []:
-        if not str(e.get("language", "")).endswith("ENG"):
-            continue
-        for m in e.get("is_embodied_by") or []:
-            path = m.get("is_exemplified_by") or ""
-            if path.lower().endswith(".docx"):
-                return path if path.startswith("http") else EP_FILES + path.lstrip("/")
-    return None
-
 
 EP_MARKERS = ("The European Parliament,", "MOTION FOR A EUROPEAN PARLIAMENT RESOLUTION", "SUGGESTIONS", "AMENDMENTS")
 
