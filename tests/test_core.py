@@ -496,3 +496,21 @@ def test_classifier_keeps_default_backend_batch_size(monkeypatch):
 
     monkeypatch.setitem(classifier.BACKENDS, classifier.PROVIDER, Fake)
     assert Classifier({"name": "X"}).batch_size == 7
+
+
+def test_http_get_retries_dropped_connection(monkeypatch):
+    import requests as rq
+    from triage.sources import http
+
+    ok = SimpleNamespace(status_code=200, headers={}, raise_for_status=lambda: None)
+    replies = [rq.ConnectionError("reset"), ok]
+
+    def fake_get(*a, **kw):
+        r = replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(http.requests, "get", fake_get)
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    assert http.get("https://eur-lex.europa.eu/x", None, {}) is ok

@@ -107,4 +107,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data briefs eval/results
           git diff --cached --quiet || git commit -m "${{ inputs.mode == 'eval' && 'Eval run' || 'Weekly run' }} $(date -u +%Y-%m-%d)"
+          # A run now takes up to an hour: if a PR was merged meanwhile, replay the data commit on top
+          # instead of failing the push and losing the run's verdicts.
+          git pull --rebase origin "$GITHUB_REF_NAME"
           git push
