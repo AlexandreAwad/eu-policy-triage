@@ -451,3 +451,48 @@ def test_enisa_fetch_pages_until_window_passed(monkeypatch):
     items = enisa.fetch({**SRC, "max_pages": 5}, SINCE)
     assert calls == [None, {"page": 1}]
     assert [i.external_id for i in items] == ["firewall-market", "old-report"]
+
+
+def test_document_download_backs_off_on_rate_limit(monkeypatch):
+    """The EP file server answered 429 to 31 docx downloads in the 18 Dec run; they must be retried."""
+    from triage import doctext
+    from triage.sources import http
+
+    class Resp:
+        def __init__(self, status, body=b""):
+            self.status_code, self.headers, self.body = status, {"Retry-After": "0", "content-type": "x"}, body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.status_code)
+
+        def iter_content(self, _size):
+            yield self.body
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+    replies = [Resp(429), Resp(429), Resp(200, b"docx bytes")]
+    monkeypatch.setattr(http.requests, "get", lambda *a, **kw: replies.pop(0))
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    assert doctext._download("https://data.europarl.europa.eu/x.docx") == (b"docx bytes", "x")
+    assert replies == []
+
+
+def test_classifier_keeps_default_backend_batch_size(monkeypatch):
+    from triage import classifier
+
+    class Fake:
+        batch_size = 7
+
+        def __init__(self, system):
+            pass
+
+    monkeypatch.setitem(classifier.BACKENDS, classifier.PROVIDER, Fake)
+    assert Classifier({"name": "X"}).batch_size == 7

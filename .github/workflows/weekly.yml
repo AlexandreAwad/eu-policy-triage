@@ -32,7 +32,9 @@ concurrency:
 jobs:
   brief:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Fetch + texts take ~13 min and the free Gemini tier ~2.5 min per batch of 10, so a normal
+    # week (~110 documents) needs ~45 min. The 18 Dec run hit the old 30 min limit with no brief.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

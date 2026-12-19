@@ -127,10 +127,11 @@ def parse(html: str, src: dict, since: date) -> tuple[list[Item], bool]:
 
 def fetch(src: dict, since: date) -> list[Item]:
     url = src.get("url", f"{BASE}/publications")
-    out: list[Item] = []
+    out: dict[str, Item] = {}
     for page in range(int(src.get("max_pages", 3))):
         items, done = parse(get_text(url, params={"page": page} if page else None), src, since)
-        out.extend(i for i in items if i.external_id not in {o.external_id for o in out})
+        for it in items:
+            out.setdefault(it.external_id, it)
         if done:
             break
-    return out
+    return list(out.values())

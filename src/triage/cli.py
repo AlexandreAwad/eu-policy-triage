@@ -65,9 +65,8 @@ def cmd_texts(today: date, uids: set[str] | None = None) -> int:
 
     items = store.load_items()
     have = store.load_texts()
-    week_start = (today - timedelta(days=6)).isoformat()
-    todo = [it for uid, it in items.items() if uid not in have
-            and (uid in uids if uids is not None else (it.extra.get("fetched_on") or "") >= week_start)]
+    pool = {u: items[u] for u in uids if u in items} if uids is not None else _week_items(items, today)
+    todo = [it for uid, it in pool.items() if uid not in have]
     rows, failed = [], 0
     for n, it in enumerate(todo, 1):
         try:
@@ -106,6 +105,10 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
         clients = load_clients(client)
     texts = {uid: r["text"] for uid, r in store.load_texts().items() if r.get("text")}
     canon = canonical_map(list(pool.values()))
+    copies: dict[str, list[str]] = {}  # representative uid -> the duplicates that share its verdict
+    for uid, c in canon.items():
+        if uid != c:
+            copies.setdefault(c, []).append(uid)
     total = 0
     for cid, profile in clients.items():
         verdicts = store.load_client_verdicts(cid, PROMPT_VERSION)
@@ -128,7 +131,10 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
                 log.warning("Batch of %d skipped (%s); it will be retried next run.", len(chunk), e)
                 failed_batches += 1
                 if failed_batches >= 3:
-                    raise
+                    # Stop, but do not crash: the brief step still runs with what was classified.
+                    log.warning("Provider failed 3 batches. Stopping after %d items; the rest will be "
+                                "classified next run.", done)
+                    break
                 continue
             rows = []
             for it, v in zip(chunk, got):
@@ -136,7 +142,7 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
                     continue
                 row = verdict_row(it, v, today, cid, it.uid in texts)
                 rows.append(row)
-                for dup in (u for u, c in canon.items() if c == it.uid and u != it.uid):
+                for dup in copies.get(it.uid, []):
                     rows.append({**row, "uid": dup, "duplicate_of": it.uid})
             store.save_verdicts(rows)
             done += len(chunk)

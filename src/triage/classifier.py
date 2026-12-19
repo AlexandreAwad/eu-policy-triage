@@ -17,7 +17,6 @@ from .models import Item, Urgency, Verdict
 log = logging.getLogger(__name__)
 
 
-
 def pick_provider(env=os.environ) -> str:
     """TRIAGE_PROVIDER wins. Otherwise use whichever credential is present:
     Claude subscription token > Anthropic API key > free Gemini tier."""
@@ -327,15 +326,17 @@ BATCH_SCHEMA = {
 BACKENDS = {"anthropic": AnthropicBackend, "claude-code": ClaudeCodeBackend, "gemini": GeminiBackend}
 
 
+def _backend_cls():
+    if PROVIDER not in BACKENDS:
+        raise RuntimeError(f"Unknown TRIAGE_PROVIDER {PROVIDER!r}; use one of {sorted(BACKENDS)}")
+    return BACKENDS[PROVIDER]
+
+
 class Classifier:
     def __init__(self, profile: dict, backend=None):
         system = build_system(profile)
-        if backend is None:
-            if PROVIDER not in BACKENDS:
-                raise RuntimeError(f"Unknown TRIAGE_PROVIDER {PROVIDER!r}; use one of {sorted(BACKENDS)}")
-            backend = BACKENDS[PROVIDER](system)
-        self.backend = backend
-        self.batch_size = getattr(backend, "batch_size", 1)
+        self.backend = backend if backend is not None else _backend_cls()(system)
+        self.batch_size = getattr(self.backend, "batch_size", 1)
 
     @staticmethod
     def _finish(item: Item, v: Verdict | None) -> Verdict | None:
@@ -361,9 +362,7 @@ class Classifier:
 
 def generate(system: str, user: str, model_cls):
     """One structured call outside classification (e.g. drafting a client profile), same provider."""
-    if PROVIDER not in BACKENDS:
-        raise RuntimeError(f"Unknown TRIAGE_PROVIDER {PROVIDER!r}; use one of {sorted(BACKENDS)}")
-    return BACKENDS[PROVIDER](system).generate(system, user, model_cls)
+    return _backend_cls()(system).generate(system, user, model_cls)
 
 
 def verdict_row(item: Item, v: Verdict, today: date, client: str, with_text: bool = False) -> dict:

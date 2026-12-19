@@ -8,10 +8,11 @@ log = logging.getLogger(__name__)
 
 def host_allowed(url: str, domains: list[str]) -> bool:
     try:
-        host = (urlparse(url).hostname or "").lower()
+        parts = urlparse(url)
+        host = (parts.hostname or "").lower()
     except ValueError:
         return False
-    if urlparse(url).scheme != "https":
+    if parts.scheme != "https":
         return False
     return any(host == d or host.endswith("." + d) for d in domains)
 
