@@ -158,7 +158,7 @@ def _meta(it: Item, today: date, variants: dict[str, int], extra: str = "") -> s
 
 def _code(it: Item) -> str:
     """Document number, to tell apart documents on the same file (e.g. two committees' draft opinions)."""
-    return it.external_id.rsplit(":", 1)[-1]
+    return it.external_id.rsplit(":", 1)[-1] if it.source_id.startswith("ep_") else it.external_id
 
 
 def _groups(relevant: list[tuple[Item, dict]]) -> list[list[tuple[Item, dict]]]:
