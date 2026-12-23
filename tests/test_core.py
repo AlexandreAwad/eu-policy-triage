@@ -632,7 +632,7 @@ def test_short_title_drops_legal_boilerplate_and_keeps_the_subject():
                        "establishing a framework of measures for strengthening Europe's cloud and AI ecosystem, and "
                        "laying down further rules on many things that make this title very long indeed "
                        "(Cloud and AI Development Act)") == \
-        "Draft opinion on proposed regulation: Cloud and AI Development Act"
+        "Draft opinion: Cloud and AI Development Act"
     # Amending is the whole subject here, so the tail is kept and the title is cut at a word instead.
     t = short_title("Proposal for a DIRECTIVE OF THE EUROPEAN PARLIAMENT AND OF THE COUNCIL amending Directive (EU) "
                     "2016/943 on the protection of undisclosed know-how and business information (trade secrets) "
@@ -666,7 +666,7 @@ def test_brief_at_a_glance_flags_deadlines_gaps_and_partial_runs():
     assert "Closing soon:** [NIS2 templates]" in glance and "4 days left" in glance
     assert "**Incomplete:** 3 of 4 documents" in glance
     assert "**Coverage gap:** `ep_procedures`" in glance
-    assert "(1 of 4 classified so far)" in md
+    assert "· 1 of 4 classified so far (duplicates merged)" in md
     assert "## Still open from earlier briefs (1)" in md and "Closed already" not in md
 
 
@@ -728,3 +728,114 @@ def test_brief_carries_over_open_deadlines_and_late_items(tmp_path, monkeypatch)
     assert "## Still open from earlier briefs (1)" in md and "NIS2 incident templates" in md
     assert "Left over from last run" in md and "classified late" in md
     assert "**Incomplete:** 1 of" in md
+
+
+# ---- weekly run and brief on files (classify carry-over, eval isolation, backfills) -------------
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    from triage import classifier, clients, store
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(store, "DATA", tmp_path / "data")
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path / "clients")
+    clients.CLIENTS.mkdir()
+    (clients.CLIENTS / "secureco.yaml").write_text("name: SecureCo\n", encoding="utf-8")
+    calls = []
+
+    class Fake:
+        batch_size = 10
+
+        def __init__(self, system):
+            pass
+
+        def batch(self, users):
+            calls.append(len(users))
+            return [Verdict(relevant=True, urgency="monitor", reason="new verdict") for _ in users]
+
+    monkeypatch.setitem(classifier.BACKENDS, classifier.PROVIDER, Fake)
+    return SimpleNamespace(store=store, calls=calls)
+
+
+def _fetched(day, **kw):
+    it = item(**kw)
+    it.extra["fetched_on"] = day
+    return it
+
+
+def _motion(ext, day, joint=False):
+    return _fetched(day, source_id="ep_procedures", external_id=ext, title="MOTION FOR A RESOLUTION on X",
+                    doc_type="European Parliament – " + ("joint " if joint else "") + "motion for a resolution")
+
+
+def test_classify_keeps_verdicts_from_older_prompts_and_copies_to_new_duplicates(repo):
+    from triage import cli
+
+    old = _fetched("2026-12-11", external_id="old")
+    first, later = _motion("B10-0001", "2026-12-11"), _motion("B10-0002", "2026-12-17", joint=True)
+    repo.store.save_items([old, first, later])
+    repo.store.save_verdicts([
+        {"uid": old.uid, "client": "secureco", "prompt_version": "v1", **_v("this_month", reason="v1 said so")},
+        {"uid": first.uid, "client": "secureco", "prompt_version": "v2", **_v("this_month", reason="shown last week")},
+    ])
+    assert cli.cmd_classify(date(2026, 12, 18)) == 0
+    assert repo.calls == []  # nothing new to judge: no model call
+    verdicts = repo.store.load_client_verdicts("secureco")
+    assert verdicts[old.uid]["reason"] == "v1 said so"
+    assert verdicts[first.uid]["reason"] == "shown last week"  # not overwritten by the new joint motion
+    assert verdicts[later.uid]["duplicate_of"] == first.uid and verdicts[later.uid]["reason"] == "shown last week"
+
+
+def test_eval_rows_are_tagged_and_never_reach_the_brief(repo, monkeypatch):
+    from triage import cli
+
+    it = _fetched("2026-12-17", external_id="lab")
+    repo.store.save_items([it])
+    repo.store.save_verdicts([{"uid": it.uid, "client": "secureco", "prompt_version": "v1",
+                               **_v("monitor", relevant=False, reason="production", on="2026-12-17")}])
+    monkeypatch.setattr(cli, "load_labels", lambda: {it.uid: {}})
+    cli.cmd_classify(date(2026, 12, 18), eval_items=True)
+    rows = [r for r in repo.store._read_jsonl(repo.store.DATA / "verdicts.jsonl") if r.get("eval")]
+    assert len(rows) == 1 and rows[0]["reason"] == "new verdict"
+    [path] = cli.cmd_brief(date(2026, 12, 18), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "new verdict" not in md and "Nothing new flagged relevant" in md
+
+
+def test_backfill_brief_does_not_read_later_verdicts_or_fetches(repo):
+    from triage import cli
+
+    week = _fetched("2026-12-10", external_id="w", title="This week item")
+    future = _fetched("2026-12-17", external_id="f", title="Future consultation", deadline="2027-01-30")
+    repo.store.save_items([week, future])
+    repo.store.save_verdicts([
+        {"uid": week.uid, "client": "secureco", **_v("monitor", relevant=False, reason="first", on="2026-12-10")},
+        {"uid": week.uid, "client": "secureco", **_v("act_now", reason="rewritten later", on="2026-12-17")},
+        {"uid": future.uid, "client": "secureco", **_v("act_now", reason="later", on="2026-12-17")},
+    ])
+    [path] = cli.cmd_brief(date(2026, 12, 11), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "rewritten later" not in md and "Future consultation" not in md
+
+
+def test_late_item_classified_on_another_day_reaches_the_next_brief(repo):
+    from triage import cli
+
+    it = _fetched("2026-12-04", external_id="late", title="Left over")
+    repo.store.save_items([it])
+    repo.store.save_verdicts([{"uid": it.uid, "client": "secureco",
+                               **_v("this_month", reason="judged on a Monday", on="2026-12-14")}])
+    [path] = cli.cmd_brief(date(2026, 12, 18), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "Left over" in md and "classified late" in md
+
+
+def test_brief_uses_the_judged_member_of_a_duplicate_group(repo):
+    from triage import cli
+
+    judged, joint = _motion("B10-0001", "2026-12-15"), _motion("RC-B10-0001", "2026-12-17", joint=True)
+    repo.store.save_items([judged, joint])
+    repo.store.save_verdicts([{"uid": judged.uid, "client": "secureco", **_v("monitor", reason="judged", on="2026-12-15")}])
+    [path] = cli.cmd_brief(date(2026, 12, 18), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "judged" in md and "Incomplete" not in md and "2 versions tabled" in md

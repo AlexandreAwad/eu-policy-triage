@@ -31,21 +31,79 @@ MAX_TITLE = 140
 # Official titles carry the full legal form ("Proposal for a REGULATION OF THE EUROPEAN PARLIAMENT AND
 # OF THE COUNCIL ... amending Regulations (EU) No 305/2011, (EU) 2016/425, ..."). Half the items are
 # longer than 150 characters. The brief links a short form and keeps the full title as the link's
-# tooltip; the source page is one click away.
+# tooltip; the source page is one click away. Rules, in order:
+# 1. A trailing name in brackets ("(Cybersecurity Act 2)", "(Digital Fairness Act)") is what readers
+#    call the file: "<document kind>: <name>".
+# 2. Otherwise drop fixed boilerplate (addressees, "of the European Parliament and of the Council",
+#    long amending/repealing lists), put shouted words in sentence case, and cut at a word.
 
-_ADDRESSEES = re.compile(r"\s+FROM THE [A-Z][A-Z ,'\-]*?(?=\s+TO THE\b|\s+[a-z(]|\s+[A-Z][a-z]|$)"
-                         r"|\s+TO THE [A-Z][A-Z ,'\-]*?(?=\s+[a-z(]|\s+[A-Z][a-z]|$)")
-_LEGISLATOR = re.compile(r"\s+of the European Parliament and of the Council\b", re.I)
+_INSTITUTION = (r"(?:the\s+)?(?:European\s+Parliament|European\s+Council|Council(?:\s+of\s+the\s+European\s+Union)?|"
+                r"European\s+Economic\s+and\s+Social\s+Committee|Committee\s+of\s+the\s+Regions|"
+                r"European\s+Central\s+Bank|European\s+Investment\s+Bank|Court\s+of\s+Auditors|Commission)")
+_BOILERPLATE = re.compile(
+    r"\s*\b(?:from\s+the\s+(?:Commission|High\s+Representative[\w\s]*?Policy)(?:\s+and\s+the\s+(?:Commission|Council))?"
+    rf"|to\s+{_INSTITUTION}(?:\s*(?:,|and)\s*{_INSTITUTION})*"
+    r"|of\s+the\s+European\s+Parliament\s+and\s+of\s+the\s+Council"
+    r"|resulting\s+from\s+interinstitutional\s+negotiations)\b", re.I)
 _TAIL = re.compile(r",?\s+(?:and\s+)?(?:amending|repealing)\s+(?:Council\s+)?(?:Regulations?|Directives?|Decisions?)\b.*$")
-_DOC_WORDS = {
-    "A", "AN", "AND", "ANNUAL", "COMMUNICATION", "DECISION", "DELEGATED", "DIRECTIVE", "DOCUMENT", "DRAFT",
-    "FOR", "IMPLEMENTING", "JOINT", "MOTION", "OF", "ON", "OPINION", "PAPER", "POSITION", "PROPOSAL", "READING",
-    "RECOMMENDATION", "REGULATION", "REPORT", "RESOLUTION", "SECOND", "STAFF", "THE", "WHITE", "WORKING",
-}
-_PROPER = {"COUNCIL": "Council", "COMMISSION": "Commission"}
-# EP titles: "DRAFT OPINION on the proposal for a regulation of ... establishing ..." -> "Draft opinion on proposed
-# regulation: establishing ..." (the legislator phrase is already gone by then).
 _EP_PROPOSAL = re.compile(r"\bon the proposal for an? (regulation|directive|decision)\b(?: on\b)?\s*", re.I)
+_KIND = re.compile(r"^.{0,60}?\b(?:regulation|directive|decision|recommendation|report|opinion|resolution|"
+                   r"communication|agreement)\b", re.I)
+_NAME = re.compile(r"\(([^()]*\s[^()]*)\)\s*$")  # trailing "(Two or more words)"
+# Shouted institution names keep a capital ("THE EUROPEAN PARLIAMENT" -> "the European Parliament").
+_PROPER = {w: w.capitalize() for w in ("COUNCIL", "COMMISSION", "PARLIAMENT", "EUROPEAN", "UNION", "COURT", "JUSTICE",
+                                        "AUDITORS", "BANK", "CENTRAL", "ECONOMIC", "SOCIAL", "COMMITTEE", "REGIONS")}
+_DOC_WORDS = {"REGULATION", "DIRECTIVE", "DECISION", "RECOMMENDATION", "REPORT", "COMMUNICATION", "OPINION",
+              "RESOLUTION", "MOTION", "AGREEMENT", "PROPOSAL", "DRAFT", "JOINT", "IMPLEMENTING", "DELEGATED"}
+
+
+def _sentence_case(t: str) -> str:
+    """Lower-case shouted phrases and document-type words; keep lone acronyms (EU, NIS2, OECD, ENISA)."""
+    words = t.split(" ")
+    core = [w.strip(",.;:()'’") for w in words]
+    caps = [c.isalpha() and c.isupper() and len(c) > 1 or c == "A" for c in core]
+    for i, w in enumerate(words):
+        if not caps[i] or "(" in w or ")" in w:  # "(EEC, Euratom)" stays as written
+            continue
+        in_run = (i > 0 and caps[i - 1]) or (i + 1 < len(words) and caps[i + 1])
+        if core[i] in _DOC_WORDS or in_run:
+            words[i] = w.replace(core[i], _PROPER.get(core[i], core[i].lower()))
+    t = " ".join(words)
+    return t[:1].upper() + t[1:]
+
+
+def _drop_repeated_kind(t: str) -> str:
+    """"Report Report on X" / "Report annual report 2025" -> the subject alone; "Report Evaluation of X" ->
+    "Report: Evaluation of X" (the subject starts with a capital after the boilerplate was removed)."""
+    m = re.match(r"^((?:Joint )?(?:Report|Communication))\s+(.*)$", t)
+    if not m:
+        return t
+    if re.match(r"(?i)(on|of|to|from|for|and|pursuant|concerning)\b", m.group(2)):
+        return f"{m.group(1)} {m.group(2)[:1].lower()}{m.group(2)[1:]}"  # "Communication On the" -> "on the"
+    rest = m.group(2)
+    if re.search(rf"(?i)\b{m.group(1).split()[-1]}\b", " ".join(rest.split()[:8])):
+        return rest[:1].upper() + rest[1:]
+    return f"{m.group(1)}: {rest}"
+
+
+def short_title(title: str) -> str:
+    raw = " ".join(title.split())
+    kind = _KIND.match(raw)
+    name = _NAME.search(raw)
+    if name and kind and len(name.group(1)) <= 60 and len(raw) > MAX_TITLE // 2:
+        return f"{_sentence_case(kind.group(0))}: {name.group(1)}"
+    t = _BOILERPLATE.sub("", raw)
+    t = _drop_repeated_kind(_sentence_case(" ".join(t.split())))
+    t = re.sub(r"^Provisional agreement Proposal for an? (regulation|directive|decision)\b",
+               r"Provisional agreement on proposed \1:", t)
+    t = _EP_PROPOSAL.sub(lambda m: f"on proposed {m.group(1).lower()}: ", t)
+    cut = _TAIL.sub("", t)
+    if len(cut) >= 60:  # "Proposal for a directive amending Directive 2016/943 on trade secrets" keeps its subject
+        t = cut
+    if len(t) > MAX_TITLE:
+        t = t[:MAX_TITLE].rsplit(" ", 1)[0].rstrip(",;:") + " …"
+    return t
+
 
 # Have Your Say act-type codes, shown in words (the stored doc_type, which the model reads, is unchanged).
 ACT_TYPES = {
@@ -59,36 +117,9 @@ _ACT_CODE = re.compile(r"\(([A-Z_]+)\)$")
 
 
 def doc_type_label(doc_type: str | None) -> str:
+    """Spell out Have Your Say codes; anything else (e.g. "(COM)") is left as it is."""
     t = (doc_type or "").replace("opc launched", "public consultation launched")
-    return _ACT_CODE.sub(lambda m: f"({ACT_TYPES.get(m.group(1), m.group(1).replace('_', ' ').lower())})", t)
-
-
-def short_title(title: str) -> str:
-    t = " ".join(title.split())
-    t = _ADDRESSEES.sub("", t)
-    t = _LEGISLATOR.sub("", t)
-    words = t.split(" ")
-    for i, w in enumerate(words):  # "Proposal for a COUNCIL DECISION on" -> "Proposal for a Council decision on"
-        if w in _PROPER:
-            words[i] = _PROPER[w]
-        elif w in _DOC_WORDS:
-            words[i] = w.lower()
-    t = " ".join(words)
-    t = t[:1].upper() + t[1:]
-    t = _EP_PROPOSAL.sub(lambda m: f"on proposed {m.group(1).lower()}: ", t)
-    t = re.sub(r"^((?:Joint )?Communication|Report) On\b", r"\1 on", t)
-    t = re.sub(r"^((?:Joint )?Communication|Report) (?=[A-Z])", r"\1: ", t)  # "Communication: DiversifyEU ..."
-    cut = _TAIL.sub("", t)
-    if len(cut) >= 60:  # "Proposal for a directive amending Directive 2016/943 on trade secrets" keeps its subject
-        t = cut
-    short_name = re.search(r"\(([^()]{3,60})\)\s*$", t)
-    kind = re.match(r"^.*?\b(?:regulation|directive|decision)\b", t)
-    if len(t) > MAX_TITLE and short_name and kind and len(kind.group(0)) < 60:
-        # "... strengthening Europe's cloud and AI ecosystem (Cloud and AI Development Act)": the name is the point
-        t = f"{kind.group(0)}: {short_name.group(1)}"
-    if len(t) > MAX_TITLE:
-        t = t[:MAX_TITLE].rsplit(" ", 1)[0].rstrip(",;:") + " …"
-    return t
+    return _ACT_CODE.sub(lambda m: f"({ACT_TYPES[m.group(1)]})" if m.group(1) in ACT_TYPES else m.group(0), t)
 
 
 def _link(it: Item) -> str:
@@ -125,6 +156,11 @@ def _meta(it: Item, today: date, variants: dict[str, int], extra: str = "") -> s
     return " · ".join(m for m in meta if m)
 
 
+def _code(it: Item) -> str:
+    """Document number, to tell apart documents on the same file (e.g. two committees' draft opinions)."""
+    return it.external_id.rsplit(":", 1)[-1]
+
+
 def _groups(relevant: list[tuple[Item, dict]]) -> list[list[tuple[Item, dict]]]:
     """Items on the same procedure (extra['procedure'], e.g. 2026/0123(COD)) form one group, led by its
     most urgent item; the group is listed under that urgency."""
@@ -155,7 +191,7 @@ def render(items: list[tuple[Item, dict]], week_start: date, week_end: date, cli
     unclassified: documents in the window still waiting for a verdict.
     late: uids fetched before the window but classified in it (a previous run fell short)."""
     variants, late, today = variants or {}, late or set(), week_end
-    open_deadlines = sorted((p for p in open_deadlines or [] if _days_left(p[0].deadline, today) >= 0),
+    open_deadlines = sorted((p for p in open_deadlines or [] if p[0].deadline and _days_left(p[0].deadline, today) >= 0),
                             key=lambda p: p[0].deadline)
     relevant = [(i, v) for i, v in items if v["relevant"]]
     groups = _groups(relevant)
@@ -167,9 +203,9 @@ def render(items: list[tuple[Item, dict]], week_start: date, week_end: date, cli
         f"# EU policy brief for {client}: week {iso.year}-W{iso.week:02d}",
         "",
         f"_Window: {_day(week_start.isoformat(), today)} to {_day(week_end.isoformat(), today)} · "
-        f"{total_screened} new documents " + (f"({len(items)} of {len(items) + unclassified} classified so far)"
-                                              if unclassified else "screened")
-        + f" · {len(relevant)} flagged relevant · machine-generated, "
+        f"{total_screened} new documents " + (f"· {len(items)} of {len(items) + unclassified} classified so far "
+                                              f"(duplicates merged)" if unclassified else "screened")
+        + f" · {len(groups)} relevant file{'s' * (len(groups) != 1)} · machine-generated, "
         f"verify every item against its source._",
         "",
         "## At a glance",
@@ -178,6 +214,8 @@ def render(items: list[tuple[Item, dict]], week_start: date, week_end: date, cli
     if groups:
         parts = [f"{counts[k]} {HEADINGS[k].lower()}" for k in ORDER if counts[k]]
         out.append(f"- **{len(groups)} file{'s' * (len(groups) != 1)} to look at:** {', '.join(parts)}.")
+    elif unclassified:
+        out.append(f"- **Nothing flagged relevant among the {len(items)} classified so far** (see Incomplete below).")
     else:
         out.append("- **Nothing new flagged relevant** in this window.")
     soon = sorted({it.uid: (it, v) for it, v in relevant + open_deadlines
@@ -205,7 +243,9 @@ def render(items: list[tuple[Item, dict]], week_start: date, week_end: date, cli
             out.append("")
             for (it, v), *rest in section:
                 n = variants.get(it.uid, 1)
-                also = (f" ({n} versions tabled)" if n > 1 else "") + (f" (+{len(rest)} more on this file)" if rest else "")
+                also = (f" ({n} versions tabled)" if n > 1 else "") + (" (classified late)" if it.uid in late else "")
+                if rest:
+                    also += f" (+ on this file: {', '.join(_code(o) for o, _ in rest)})"
                 dl = f" · {_deadline(it, today)}" if it.deadline else ""
                 out.append(f"- {_link(it)}{also}{dl}: {v['reason']}")
             out.append("")
@@ -213,26 +253,26 @@ def render(items: list[tuple[Item, dict]], week_start: date, week_end: date, cli
         for (it, v), *rest in section:
             note = "classified late: fetched before this window" if it.uid in late else ""
             proc = it.extra.get("procedure")
-            meta = " · ".join(m for m in (_meta(it, today, variants, note), f"procedure {proc}" if proc and rest else "")
-                              if m)
+            meta = " · ".join(m for m in (_meta(it, today, variants, note),
+                                          f"{_code(it)}, procedure {proc}" if proc and rest else "") if m)
             out.append(f"- **{_link(it)}**  ")
             if meta:
                 out.append(f"  {meta}  ")
             out.append(f"  _Why:_ {v['reason']}")
             for o, ov in rest:
-                out.append(f"  - Same file: {_link(o)} · {_meta(o, today, variants)}  ")
+                out.append(f"  - Same file: {_link(o)} · {_meta(o, today, variants, _code(o))}  ")
                 out.append(f"    _Why:_ {ov['reason']}")
         out.append("")
 
     if open_deadlines:
         out += [f"## Still open from earlier briefs ({len(open_deadlines)})", ""]
         for it, v in open_deadlines:
-            out.append(f"- {_link(it)} · {_deadline(it, today)} · flagged {HEADINGS.get(v['urgency'], v['urgency']).lower()}"
-                       f" on {_day(v.get('classified_on') or it.published or today.isoformat(), today)}  ")
-            out.append(f"  _Why:_ {v['reason']}")
+            when = _day(v.get("classified_on") or it.published or today.isoformat(), today)
+            out.append(f"- {_link(it)} · {_deadline(it, today)} · flagged {HEADINGS.get(v['urgency'], v['urgency']).lower()}  ")
+            out.append(f"  _Why (as of {when}):_ {v['reason']}")
         out.append("")
 
     out += ["## Source health", ""]
-    out += [f"- `{sid}`: {st}" for sid, st in source_status.items()]
+    out += [f"- `{sid}`: {st}" for sid, st in source_status.items()] or ["- No fetch report found (data/last_fetch.json)."]
     out.append("")
     return "\n".join(out)

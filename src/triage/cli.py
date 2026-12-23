@@ -99,6 +99,16 @@ def _week_items(items: dict, today: date, days: int = 7) -> dict:
     return {uid: it for uid, it in items.items() if week_start <= (it.extra.get("fetched_on") or "") <= end}
 
 
+def _groups(pool: dict) -> dict[str, list[str]]:
+    """Representative uid -> all uids in its duplicate group (representative first)."""
+    groups: dict[str, list[str]] = {}
+    for uid, rep in canonical_map(list(pool.values())).items():
+        groups.setdefault(rep, [rep])
+        if uid != rep:
+            groups[rep].append(uid)
+    return groups
+
+
 def cmd_classify(today: date, limit: int | None = None, client: str | None = None, eval_items: bool = False) -> int:
     """Classify this week's items for every enabled client. Items are grouped first so
     the five group versions of one EP resolution cost one verdict, copied to the others."""
@@ -112,16 +122,23 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
         pool = _week_items(all_items, today, CLASSIFY_DAYS)
         clients = load_clients(client)
     texts = {uid: r["text"] for uid, r in store.load_texts().items() if r.get("text")}
-    canon = canonical_map(list(pool.values()))
-    copies: dict[str, list[str]] = {}  # representative uid -> the duplicates that share its verdict
-    for uid, c in canon.items():
-        if uid != c:
-            copies.setdefault(c, []).append(uid)
+    groups = _groups(pool)
     total = 0
     for cid, profile in clients.items():
-        verdicts = store.load_client_verdicts(cid, PROMPT_VERSION)
-        todo = [all_items[u] for u in dict.fromkeys(canon[uid] for uid in pool)
-                if u not in verdicts]
+        # A weekly run classifies only documents with no verdict at all: the lookback is 14 days, and
+        # a document already judged (by any prompt version) keeps the verdict its brief showed.
+        # An eval run re-classifies every labelled item that has no verdict from the current prompt.
+        verdicts = store.load_client_verdicts(cid, PROMPT_VERSION if eval_items else None,
+                                              skip_eval=not eval_items)
+        todo, copied = [], []
+        for rep, members in groups.items():
+            judged = next((m for m in members if m in verdicts), None)
+            if judged is None:
+                todo.append(all_items[rep])
+            elif not eval_items:  # a new duplicate of an already judged document: copy, no model call
+                copied += [{**verdicts[judged], "uid": m, "duplicate_of": judged, "classified_on": today.isoformat()}
+                           for m in members if m not in verdicts]
+        store.save_verdicts(copied)
         if limit:
             todo = todo[:limit]
         log.info("Client %s: %d documents to classify (%d with text)", cid, len(todo),
@@ -149,9 +166,12 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
                 if v is None:
                     continue
                 row = verdict_row(it, v, today, cid, it.uid in texts)
+                if eval_items:
+                    row["eval"] = True
                 rows.append(row)
-                for dup in copies.get(it.uid, []):
-                    rows.append({**row, "uid": dup, "duplicate_of": it.uid})
+                for dup in groups[it.uid][1:]:
+                    if eval_items or dup not in verdicts:  # never overwrite a verdict a brief already showed
+                        rows.append({**row, "uid": dup, "duplicate_of": it.uid})
             store.save_verdicts(rows)
             done += len(chunk)
             log.info("Client %s: classified %d/%d", cid, done, len(todo))
@@ -178,23 +198,26 @@ def cmd_brief(today: date, client: str | None = None, due_only: bool = False) ->
         if due_only and not is_due(profile, today):
             continue
         days = window_days(profile, today) if is_due(profile, today) else 7
-        start = (today - timedelta(days=days - 1)).isoformat()
+        start, end = (today - timedelta(days=days - 1)).isoformat(), today.isoformat()
         items = _week_items(all_items, today, days)
-        verdicts = store.load_client_verdicts(cid)
-        first = store.first_classified(cid)
-        # Fetched before this window but classified only now, because an earlier run fell short.
-        late = {uid for uid, it in _week_items(all_items, today, CLASSIFY_DAYS).items()
-                if uid not in items and first.get(uid, "") >= start}
+        verdicts = store.load_client_verdicts(cid, until=end, skip_eval=True)
+        first = store.first_classified(cid, until=end)
+        # Fetched before this window but first classified in it, because an earlier run fell short.
+        late = {uid for uid, d in first.items()
+                if d >= start and uid in all_items and (all_items[uid].extra.get("fetched_on") or "") < start}
         pool = {**items, **{uid: all_items[uid] for uid in late}}
-        canon = canonical_map(list(pool.values()))
-        variants: dict[str, int] = {}
-        for uid, c in canon.items():
-            variants[c] = variants.get(c, 0) + 1
-        window = [(it, verdicts[uid]) for uid, it in pool.items() if uid in verdicts and canon[uid] == uid]
-        unclassified = sum(1 for uid in pool if canon[uid] == uid and uid not in verdicts)
+        window, variants, unclassified = [], {}, 0
+        for rep, members in _groups(pool).items():
+            shown = rep if rep in verdicts else next((m for m in members if m in verdicts), None)
+            if shown is None:
+                unclassified += 1
+                continue
+            window.append((all_items[shown], verdicts[shown]))
+            variants[shown] = len(members)
         open_deadlines = [(all_items[uid], v) for uid, v in verdicts.items()
                           if v["relevant"] and uid in all_items and uid not in pool and not v.get("duplicate_of")
-                          and (all_items[uid].deadline or "") >= today.isoformat()]
+                          and (all_items[uid].deadline or "") >= end
+                          and (all_items[uid].extra.get("fetched_on") or "") <= end]
         suffix = f"-{DAYS[today.weekday()]}" if len(alert_days(profile)) > 1 and is_due(profile, today) else ""
         path = Path("briefs") / cid / f"{iso.year}-W{iso.week:02d}{suffix}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
