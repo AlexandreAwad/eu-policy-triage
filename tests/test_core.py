@@ -112,7 +112,8 @@ def test_brief_orders_by_urgency():
                  (b, {"relevant": True, "urgency": "act_now", "reason": "r2"})],
                 date(2026, 12, 5), date(2026, 12, 11), "SecureCo", {"s": "ok: 2 items"}, 2)
     assert md.index("Urgent") < md.index("Later")
-    assert "deadline 2026-12-15" in md and "Source health" in md
+    assert "**deadline Tue 15 Dec (4 days left)**" in md and "Source health" in md
+    assert "Closing soon:** [Urgent]" in md
 
 
 class FakeBackend:
@@ -614,3 +615,116 @@ def test_http_get_retries_dropped_connection(monkeypatch):
     monkeypatch.setattr(http.requests, "get", fake_get)
     monkeypatch.setattr(http.time, "sleep", lambda s: None)
     assert http.get("https://eur-lex.europa.eu/x", None, {}) is ok
+
+
+# ---- brief layout -------------------------------------------------------------------------------
+
+def test_short_title_drops_legal_boilerplate_and_keeps_the_subject():
+    from triage.brief import short_title
+
+    assert short_title("Proposal for a REGULATION OF THE EUROPEAN PARLIAMENT AND OF THE COUNCIL establishing rules for "
+                       "product compliance, accreditation, and market surveillance, amending Regulations (EU) No "
+                       "305/2011, (EU) 2016/425 and repealing Decision No 768/2008/EC") == \
+        "Proposal for a regulation establishing rules for product compliance, accreditation, and market surveillance"
+    assert short_title("REPORT FROM THE COMMISSION TO THE EUROPEAN PARLIAMENT AND THE COUNCIL on the implementation "
+                       "of the NIS2 Directive") == "Report on the implementation of the NIS2 Directive"
+    assert short_title("DRAFT OPINION on the proposal for a regulation of the European Parliament and of the Council "
+                       "establishing a framework of measures for strengthening Europe's cloud and AI ecosystem, and "
+                       "laying down further rules on many things that make this title very long indeed "
+                       "(Cloud and AI Development Act)") == \
+        "Draft opinion on proposed regulation: Cloud and AI Development Act"
+    # Amending is the whole subject here, so the tail is kept and the title is cut at a word instead.
+    t = short_title("Proposal for a DIRECTIVE OF THE EUROPEAN PARLIAMENT AND OF THE COUNCIL amending Directive (EU) "
+                    "2016/943 on the protection of undisclosed know-how and business information (trade secrets) "
+                    "against their unlawful acquisition, use and disclosure")
+    assert t.startswith("Proposal for a directive amending Directive (EU) 2016/943 on the protection") and len(t) <= 142
+    assert short_title("Common incident reporting templates under the NIS2 Directive") == \
+        "Common incident reporting templates under the NIS2 Directive"
+
+
+def test_doc_type_label_spells_out_have_your_say_codes():
+    from triage.brief import doc_type_label
+
+    assert doc_type_label("Have Your Say – draft act (REG_IMPL)") == "Have Your Say – draft act (implementing regulation)"
+    assert doc_type_label("Have Your Say – opc launched (PROP_REG)") == \
+        "Have Your Say – public consultation launched (proposed regulation)"
+
+
+def _v(urgency="monitor", relevant=True, reason="r", on="2026-12-11"):
+    return {"relevant": relevant, "urgency": urgency, "reason": reason, "classified_on": on}
+
+
+def test_brief_at_a_glance_flags_deadlines_gaps_and_partial_runs():
+    today = date(2026, 12, 18)
+    new = item(external_id="new", title="New thing")
+    old = item(external_id="old", title="NIS2 templates", deadline="2026-12-22")
+    gone = item(external_id="gone", title="Closed already", deadline="2026-12-17")
+    md = render([(new, _v())], date(2026, 12, 12), today, "SecureCo",
+                {"ep_procedures": "error: HTTPError 429", "eurlex": "ok: 3 items"}, 5,
+                open_deadlines=[(old, _v("act_now")), (gone, _v("act_now"))], unclassified=3)
+    glance = md.split("## At a glance")[1].split("\n## ")[0]
+    assert "Closing soon:** [NIS2 templates]" in glance and "4 days left" in glance
+    assert "**Incomplete:** 3 of 4 documents" in glance
+    assert "**Coverage gap:** `ep_procedures`" in glance
+    assert "(1 of 4 classified so far)" in md
+    assert "## Still open from earlier briefs (1)" in md and "Closed already" not in md
+
+
+def test_brief_groups_documents_on_the_same_procedure_under_the_most_urgent():
+    report = item(external_id="A-10-1", title="REPORT on X", extra={"procedure": "2026/0011(COD)"})
+    amend = item(external_id="AM-1", title="ITRE amendments to X", extra={"procedure": "2026/0011(COD)"})
+    other = item(external_id="B-10-9", title="Unrelated")
+    md = render([(report, _v("monitor", reason="rep")), (amend, _v("this_month", reason="am")), (other, _v())],
+                date(2026, 12, 12), date(2026, 12, 18), "SecureCo", {}, 3)
+    assert "## This month (1)" in md and "## Monitor (1)" in md
+    this_month = md.split("## This month (1)")[1].split("## Monitor")[0]
+    assert this_month.index("ITRE amendments") < this_month.index("Same file: [Report on X]")
+    assert "procedure 2026/0011(COD)" in this_month
+
+
+def test_week_items_is_bounded_on_both_sides():
+    from triage.cli import _week_items
+
+    def it(day):
+        x = item(external_id=day)
+        x.extra["fetched_on"] = day
+        return x
+
+    items = {i.uid: i for i in (it("2026-12-04"), it("2026-12-05"), it("2026-12-11"), it("2026-12-18"))}
+    got = sorted(i.extra["fetched_on"] for i in _week_items(items, date(2026, 12, 11)).values())
+    assert got == ["2026-12-05", "2026-12-11"]
+
+
+def test_brief_carries_over_open_deadlines_and_late_items(tmp_path, monkeypatch):
+    """End to end on files: a consultation fetched two weeks ago comes back while open; a document a
+    previous run could not classify shows up in the brief of the run that classified it."""
+    import json as _json
+
+    from triage import cli, clients, store
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(store, "DATA", tmp_path / "data")
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path / "clients")
+    clients.CLIENTS.mkdir()
+    (clients.CLIENTS / "secureco.yaml").write_text("name: SecureCo\n", encoding="utf-8")
+    consult = item(external_id="hys", title="NIS2 incident templates", deadline="2026-12-22",
+                   url="https://ec.europa.eu/x")
+    consult.extra["fetched_on"] = "2026-12-04"
+    late = item(external_id="late", title="Left over from last run")
+    late.extra["fetched_on"] = "2026-12-10"
+    fresh = item(external_id="fresh", title="This week")
+    fresh.extra["fetched_on"] = "2026-12-17"
+    waiting = item(external_id="waiting", title="Not classified yet")
+    waiting.extra["fetched_on"] = "2026-12-17"
+    store.save_items([consult, late, fresh, waiting])
+    store.save_verdicts([
+        {"uid": consult.uid, "client": "secureco", **_v("act_now", reason="templates", on="2026-12-04")},
+        {"uid": late.uid, "client": "secureco", **_v("this_month", reason="late one", on="2026-12-18")},
+        {"uid": fresh.uid, "client": "secureco", **_v("monitor", relevant=False, on="2026-12-18")},
+    ])
+    (tmp_path / "data" / "last_fetch.json").write_text(_json.dumps({"sources": {"s": "ok: 2 items"}}))
+    [path] = cli.cmd_brief(date(2026, 12, 18), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "## Still open from earlier briefs (1)" in md and "NIS2 incident templates" in md
+    assert "Left over from last run" in md and "classified late" in md
+    assert "**Incomplete:** 1 of" in md

@@ -55,6 +55,16 @@ def save_texts(rows: list[dict]) -> None:
     _append_jsonl(DATA / "texts.jsonl", rows)
 
 
+def first_classified(client: str) -> dict[str, str]:
+    """uid -> date of the first verdict for this client (any prompt version), to tell a document
+    classified late (a previous run fell short) from one re-classified for an eval."""
+    out: dict[str, str] = {}
+    for r in _read_jsonl(DATA / "verdicts.jsonl"):
+        if r.get("client", DEFAULT_CLIENT) == client and r.get("classified_on"):
+            out[r["uid"]] = min(out.get(r["uid"], r["classified_on"]), r["classified_on"])
+    return out
+
+
 def load_client_verdicts(client: str, prompt_version: str | None = None) -> dict[str, dict]:
     """Latest verdict per item uid for one client (optionally one prompt version only)."""
     out = {}

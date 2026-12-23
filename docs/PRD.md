@@ -39,7 +39,7 @@ Public affairs (PA) analysts have to spot early, while there is still time to in
 3. **Read:** download a bounded excerpt of each document: the start of the Explanatory Memorandum for Commission proposals, the official summary for Have Your Say, the opening of the text for Parliament documents.
 4. **Group:** treat the per-group versions of one Parliament resolution as one document.
 5. **Classify:** for each client, the LLM receives the client profile and a batch of 10 documents, and returns structured JSON `{relevant, urgency, reason}` per document. Default model: Gemini Flash (free tier).
-6. **Brief:** compile the relevant items into `briefs/<client>/YYYY-Www.md`, with deadlines first and each line linked to its source.
+6. **Brief:** compile the relevant items into `briefs/<client>/YYYY-Www.md`: an at-a-glance block (urgency counts, deadlines within 14 days, coverage gaps), items by urgency with documents on the same procedure grouped, open deadlines carried over from earlier briefs, and source health. Each line links to its source.
 7. **Log:** store every verdict, with client, model and prompt version, so it can be evaluated and audited later.
 
 ## 5. Success metrics

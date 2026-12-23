@@ -34,6 +34,9 @@ from .sources import fetch_all
 
 log = logging.getLogger("triage")
 CONFIG = Path("config")
+# classify looks back further than one brief window, so documents a run could not classify
+# (model quota, outage, time limit) are picked up by the next run instead of being dropped.
+CLASSIFY_DAYS = 14
 
 
 def _yaml(name: str) -> dict:
@@ -90,8 +93,10 @@ def cmd_texts(today: date, uids: set[str] | None = None) -> int:
 
 
 def _week_items(items: dict, today: date, days: int = 7) -> dict:
-    week_start = (today - timedelta(days=days - 1)).isoformat()
-    return {uid: it for uid, it in items.items() if (it.extra.get("fetched_on") or "") >= week_start}
+    """Items fetched in the `days` days ending today (bounded above too, so --date backfills
+    do not pick up documents fetched after that date)."""
+    week_start, end = (today - timedelta(days=days - 1)).isoformat(), today.isoformat()
+    return {uid: it for uid, it in items.items() if week_start <= (it.extra.get("fetched_on") or "") <= end}
 
 
 def cmd_classify(today: date, limit: int | None = None, client: str | None = None, eval_items: bool = False) -> int:
@@ -104,7 +109,7 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
         pool = {uid: all_items[uid] for uid in load_labels() if uid in all_items}
         clients = load_clients(client or store.DEFAULT_CLIENT)
     else:
-        pool = _week_items(all_items, today)
+        pool = _week_items(all_items, today, CLASSIFY_DAYS)
         clients = load_clients(client)
     texts = {uid: r["text"] for uid, r in store.load_texts().items() if r.get("text")}
     canon = canonical_map(list(pool.values()))
@@ -166,25 +171,36 @@ def cmd_brief(today: date, client: str | None = None, due_only: bool = False) ->
     covering the days since its previous one; with a single day it covers the last 7 days."""
     all_items = store.load_items()
     status_path = Path("data/last_fetch.json")
-    status = json.loads(status_path.read_text())["sources"] if status_path.exists() else {}
+    status = json.loads(status_path.read_text(encoding="utf-8"))["sources"] if status_path.exists() else {}
     iso = today.isocalendar()
     paths = []
     for cid, profile in load_clients(client).items():
         if due_only and not is_due(profile, today):
             continue
         days = window_days(profile, today) if is_due(profile, today) else 7
+        start = (today - timedelta(days=days - 1)).isoformat()
         items = _week_items(all_items, today, days)
-        canon = canonical_map(list(items.values()))
+        verdicts = store.load_client_verdicts(cid)
+        first = store.first_classified(cid)
+        # Fetched before this window but classified only now, because an earlier run fell short.
+        late = {uid for uid, it in _week_items(all_items, today, CLASSIFY_DAYS).items()
+                if uid not in items and first.get(uid, "") >= start}
+        pool = {**items, **{uid: all_items[uid] for uid in late}}
+        canon = canonical_map(list(pool.values()))
         variants: dict[str, int] = {}
         for uid, c in canon.items():
             variants[c] = variants.get(c, 0) + 1
-        verdicts = store.load_client_verdicts(cid)
-        window = [(it, verdicts[uid]) for uid, it in items.items() if uid in verdicts and canon[uid] == uid]
+        window = [(it, verdicts[uid]) for uid, it in pool.items() if uid in verdicts and canon[uid] == uid]
+        unclassified = sum(1 for uid in pool if canon[uid] == uid and uid not in verdicts)
+        open_deadlines = [(all_items[uid], v) for uid, v in verdicts.items()
+                          if v["relevant"] and uid in all_items and uid not in pool and not v.get("duplicate_of")
+                          and (all_items[uid].deadline or "") >= today.isoformat()]
         suffix = f"-{DAYS[today.weekday()]}" if len(alert_days(profile)) > 1 and is_due(profile, today) else ""
         path = Path("briefs") / cid / f"{iso.year}-W{iso.week:02d}{suffix}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(render(window, today - timedelta(days=days - 1), today, profile["name"], status,
-                               len(items), variants), encoding="utf-8")
+                               len(items), variants, open_deadlines=open_deadlines,
+                               unclassified=unclassified, late=late), encoding="utf-8")
         log.info("Wrote %s", path)
         paths.append(path)
     return paths
