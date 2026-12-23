@@ -10,8 +10,8 @@ we link to the Legislative Observatory (OEIL).
 """
 from __future__ import annotations
 
-import re
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
@@ -19,14 +19,10 @@ from ..models import Item
 from .http import get_json
 
 
-def ep_docx_url(detail: dict) -> str | None:
-    from ..doctext import ep_docx_url as _url  # lazy: doctext imports this package
-
-    return _url(detail)
-
 LD = {"format": "application/ld+json"}
 OEIL = "https://oeil.secure.europarl.europa.eu/oeil/en/procedure-file?reference={ref}"
 DOC = "https://www.europarl.europa.eu/doceo/document/{id}_EN.html"
+EP_FILES = "https://data.europarl.europa.eu/"
 PAGE = 500
 log = logging.getLogger(__name__)
 
@@ -44,6 +40,18 @@ KEEP = {
     "RESOLUTION_MOTION_JOINT": "joint motion for a resolution",
 }
 REF = re.compile(r"\b(\d{4}/\d{4}[A-Z]?\([A-Z]{3}\))")  # e.g. 2026/0123(COD), 2026/0182R(NLE)
+
+
+def ep_docx_url(detail: dict) -> str | None:
+    """English DOCX manifestation from an /documents/{id} detail record (doctext downloads it)."""
+    for e in detail.get("is_realized_by") or []:
+        if not str(e.get("language", "")).endswith("ENG"):
+            continue
+        for m in e.get("is_embodied_by") or []:
+            path = m.get("is_exemplified_by") or ""
+            if path.lower().endswith(".docx"):
+                return path if path.startswith("http") else EP_FILES + path.lstrip("/")
+    return None
 
 
 def _work_type(v) -> str:

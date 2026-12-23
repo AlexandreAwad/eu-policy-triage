@@ -21,7 +21,7 @@ client PDF ──► drafted profile ──► human review ──► config/cli
 | **Document text** | A bounded excerpt of each document (default 4,000 characters, about 1,000 tokens), cached in `data/texts.jsonl`: for Commission proposals, the start of the **Explanatory Memorandum** (the Commission's own summary of what the act does and why); for Have Your Say, the initiative's official summary; for Parliament documents, the opening of the text. Titles alone hide too much: a proposal titled "amending Regulation (EU) 2018/858 ... economic security" turns out to require that connected cars cannot be remote-controlled from outside the EU. |
 | **Dedupe** | Parliament tables one motion for a resolution per political group on the same topic, then a joint one. They are grouped, classified once, and shown once in the brief ("7 versions tabled by different political groups"). |
 | **Classify** | For each client, a structured LLM verdict per document (Gemini by default, 10 documents per request), returning `relevant`, `urgency` (`act_now` / `this_month` / `monitor`) and a one-sentence `reason`. The model judges from what the document does, not its title. It prefers recall (when genuinely unsure, it flags the item as *monitor*), but an item that only mentions digital or security in passing is not relevant. |
-| **Brief** | `briefs/<client>/YYYY-Www.md`, one per enabled client: relevant items grouped by urgency, deadlines first, each linked to its source, plus a source-health section so a broken feed is visible, not silent. |
+| **Brief** | `briefs/<client>/YYYY-Www.md`, one per enabled client. **At a glance** first: files per urgency, deadlines closing within 14 days, and any gap (a failed source, documents not classified yet), so a partial brief never looks complete. Then relevant items by urgency, each linked to its source under a short title (the full official title is the link's tooltip). Documents on the same procedure (a committee report and the amendments to it) appear as one entry. **Still open from earlier briefs** lists relevant consultations whose deadline has not passed, with days left, because each item is classified once, when fetched. Monitor items take one line each. Source health closes the brief. The layout only formats the model's verdicts; it never changes them. |
 | **Evaluate** | `eval/labels.xlsx` holds hand labels on a stratified sample (equal share per source, about half broadly digital titles, chosen at random with a fixed seed). The sheet hides the model's answer to avoid anchoring bias; its Guide tab defines what counts as relevant. `eval` reports recall, precision and urgency agreement. |
 
 ## Clients
@@ -32,6 +32,20 @@ To add a client, give the agent a document about it, such as an annual report or
 python -m triage.cli new-client path/to/client-brief.pdf
 ```
 The model reads the first ~30,000 characters and drafts `config/clients/<name>.yaml`: description, the EU files the client must follow, what is out of scope, and the quotes from the document that justify each interest. The draft is saved with `enabled: false`. **A person reads and corrects it, then sets `enabled: true`**: the profile drives every verdict, so a wrong interest list silently skews the whole brief. Each enabled client gets its own classification and brief, so every client multiplies the weekly model calls.
+
+## Onboarding form
+A short form builds a profile without editing YAML. It runs locally:
+```bash
+pip install -r requirements-ui.txt
+streamlit run app/onboarding.py
+```
+1. **Who is it for:** an organisation (company, association, NGO, or a client you advise) or an individual.
+2. **About:** name, type, country, a few lines on what the organisation does. Organisations can instead upload a PDF and reuse the profile drafter above.
+3. **Interests:** pick sectors (organisations) or topics (individuals); each one pre-ticks named EU files with the angle that matters, which you untick, edit or add to. Named files, not bare sectors, because that is what the classifier reasons from.
+4. **Alert days:** up to 3 weekdays. Each brief covers what was published since the previous one.
+5. **Review:** shows exactly what the classifier will read, then writes `config/clients/<id>.yaml` (never over an existing profile unless you tick "replace"). Commit and push it.
+
+For individuals, "act now" means a Have Your Say consultation they can still answer closes within 14 days, since any EU resident can respond. Profiles for individuals are not covered by the evaluation yet.
 
 ## Run it locally
 ```bash
@@ -54,7 +68,7 @@ python -m pytest -q
 On Windows PowerShell, set variables with `$env:PYTHONPATH='src'` and `$env:GEMINI_API_KEY='...'`.
 
 ## Automation
-`.github/workflows/weekly.yml` runs every **Friday at 07:00 UTC**. It fetches, classifies and writes the brief, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It uses **Gemini by default** (free, chosen after the eval: precision 75% vs 43%), so the weekly run does not use the Claude plan. To use Claude instead, set the repo variable `TRIAGE_PROVIDER` to `claude-code` or `anthropic`. Providers and their secrets:
+`.github/workflows/weekly.yml` runs every **weekday at 07:00 UTC** and works only on days when at least one client is due (`alert_days` in its profile, default Friday; `python -m triage.cli due` lists them). It fetches, classifies and writes the brief for the clients due that day, then commits `data/` and `briefs/` back to the repo. You can also start it manually in fetch-only mode to check the sources without any LLM cost. It uses **Gemini by default** (free, chosen after the eval: precision 75% vs 43%), so the weekly run does not use the Claude plan. To use Claude instead, set the repo variable `TRIAGE_PROVIDER` to `claude-code` or `anthropic`. Providers and their secrets:
 
 | Secret | Provider | Cost |
 | - | - | - |
@@ -62,7 +76,7 @@ On Windows PowerShell, set variables with `$env:PYTHONPATH='src'` and `$env:GEMI
 | `ANTHROPIC_API_KEY` | Claude Opus 5.5 through the Anthropic API | Pay per token |
 | `GEMINI_API_KEY` | Gemini Flash through the Gemini API (**default**) | Free tier, rate limited. For EEA users Google applies its paid-service data terms, so inputs are not used for training |
 
-Documents are classified 10 per call (Claude subscription and Gemini) to save plan usage. If a usage limit is hit (Claude) or the daily free quota runs out (Gemini), the job stops cleanly and the next run picks up the remaining items. If Gemini is overloaded or times out, the request is retried, and a batch that still fails is retried next week. The manual **eval** mode re-classifies the labelled items with the chosen provider and prints before/after scores in the run summary.
+Documents are classified 10 per call (Claude subscription and Gemini) to save plan usage. If a usage limit is hit (Claude) or the daily free quota runs out (Gemini), classification stops cleanly and the brief is written with what was classified. If Gemini is overloaded or times out, the request is retried; after three failed batches classification stops the same way. Items left unclassified are picked up by the next run (classification looks back 14 days) and appear in that run's brief marked "classified late". The manual **eval** mode re-classifies the labelled items with the chosen provider and prints before/after scores in the run summary. Its verdicts are tagged `eval` and never feed a client's brief, so trying another provider cannot change what a client was told. A weekly run never re-judges a document that already has a verdict; a new duplicate of a judged document (another group's version of the same resolution) inherits that verdict without a model call.
 
 **Setting up the subscription token:** install Claude Code locally, run `claude setup-token`, approve in the browser, and copy the printed token (valid one year) into a repo secret named `CLAUDE_CODE_OAUTH_TOKEN` (Settings > Secrets and variables > Actions), or with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`. Treat the token like a password: keep it only in that encrypted secret or in your local `.env` (which is gitignored), never in a committed file, an issue or a chat. GitHub masks it in the Actions logs. If it ever leaks, run `claude setup-token` again and overwrite the secret.
 

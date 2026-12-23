@@ -28,7 +28,7 @@ Public affairs (PA) analysts have to spot early, while there is still time to in
 **Out of scope (and why)**
 | Not building | Reason |
 |---|---|
-| Real-time or daily alerts | A weekly cadence fits the MVP. See trade-offs in section 7. |
+| Real-time or daily alerts | A weekly cadence fits the MVP. See trade-offs in section 7. (Post-MVP, each profile can pick up to 3 brief days a week; see section 8.) |
 | National parliaments and member-state sources | Different formats and languages; a scope multiplier. |
 | Social media and stakeholder monitoring | Noisy, and access is harder; not core to the hypothesis. |
 | Reading whole documents | Acts run to 100+ pages. A bounded excerpt is enough for a relevance decision and keeps the run free. |
@@ -39,7 +39,7 @@ Public affairs (PA) analysts have to spot early, while there is still time to in
 3. **Read:** download a bounded excerpt of each document: the start of the Explanatory Memorandum for Commission proposals, the official summary for Have Your Say, the opening of the text for Parliament documents.
 4. **Group:** treat the per-group versions of one Parliament resolution as one document.
 5. **Classify:** for each client, the LLM receives the client profile and a batch of 10 documents, and returns structured JSON `{relevant, urgency, reason}` per document. Default model: Gemini Flash (free tier).
-6. **Brief:** compile the relevant items into `briefs/<client>/YYYY-Www.md`, with deadlines first and each line linked to its source.
+6. **Brief:** compile the relevant items into `briefs/<client>/YYYY-Www.md`: an at-a-glance block (urgency counts, deadlines within 14 days, coverage gaps), items by urgency with documents on the same procedure grouped, open deadlines carried over from earlier briefs, and source health. Each line links to its source.
 7. **Log:** store every verdict, with client, model and prompt version, so it can be evaluated and audited later.
 
 ## 5. Success metrics
@@ -89,7 +89,8 @@ These scores cover SecureCo only, labelled by one person; accuracy for any other
 2. A comparison of the same item across client profiles, and an eval set for a second client.
 3. An analyst feedback loop: a thumbs up or down on each brief item feeds the evaluation set.
 4. More sources: Council agendas, EP committee meeting documents, ENISA publications.
-5. A user interface: upload a client PDF and review the drafted profile, read each week's brief per client, and mark items relevant or not (which also feeds point 3).
+5. A user interface: upload a client PDF and review the drafted profile, read each week's brief per client, and mark items relevant or not (which also feeds point 3). **Started:** an onboarding form (`app/onboarding.py`) asks whether the alerts are for an organisation or an individual, then sectors or topics (pre-filled with named EU files), then up to 3 brief days a week, and writes the profile after a review screen.
+6. Individual users (decided 2026-12-16, to bring citizens closer to EU institutions): a plain-language brief, and "read more" links to press coverage from a vetted outlet allowlist (secondary tier, labelled, never replacing the official link). Individual profiles have no eval set yet.
 
 ## 9. Open questions
 - ~~Classify on summaries only, or fetch the full text?~~ Decided: a bounded excerpt for every item (see section 4).

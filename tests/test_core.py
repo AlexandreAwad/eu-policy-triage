@@ -112,7 +112,8 @@ def test_brief_orders_by_urgency():
                  (b, {"relevant": True, "urgency": "act_now", "reason": "r2"})],
                 date(2026, 12, 5), date(2026, 12, 11), "SecureCo", {"s": "ok: 2 items"}, 2)
     assert md.index("Urgent") < md.index("Later")
-    assert "deadline 2026-12-15" in md and "Source health" in md
+    assert "**deadline Tue 15 Dec (4 days left)**" in md and "Source health" in md
+    assert "Closing soon:** [Urgent]" in md
 
 
 class FakeBackend:
@@ -354,6 +355,106 @@ def test_gemini_backend_retries_after_timeout():
     assert b("x").relevant is False
 
 
+def _answers(**kw):
+    base = dict(user_type="business", name="Nordwind Energy", org_type="Company", country="Denmark",
+                about="Builds offshore wind farms.", sectors=["Energy and climate"],
+                interests=["Renewable Energy Directive: permitting", " ", "Renewable Energy Directive: permitting"],
+                not_interested_in="Fisheries.", alert_days=["thu", "mon"])
+    return {**base, **kw}
+
+
+def test_onboarding_builds_a_profile_the_classifier_can_use():
+    from triage import onboarding as ob
+    from triage.clients import for_prompt
+
+    p = ob.build_profile(_answers())
+    assert p["enabled"] is True and p["user_type"] == "business"
+    assert p["alert_days"] == ["mon", "thu"]  # week order
+    assert p["policy_interests"] == ["Renewable Energy Directive: permitting"]  # blanks and dupes dropped
+    assert p["description"].startswith("Company, based in Denmark.")
+    seen = for_prompt(p)
+    assert set(seen) == {"name", "description", "policy_interests", "not_interested_in", "urgency_guide"}
+
+
+def test_onboarding_individual_gets_consultation_urgency():
+    from triage import onboarding as ob
+
+    p = ob.build_profile(_answers(user_type="individual", name="Ana", role="Student or researcher",
+                                  sectors=["Privacy and online rights", "Energy and climate"]))
+    assert "Have Your Say" in p["urgency_guide"]["act_now"]
+    assert "Not a company" in p["description"]
+    assert "Privacy and online rights" in p["onboarded"] and "Energy and climate" not in p["onboarded"]
+
+
+@pytest.mark.parametrize("bad", [dict(alert_days=[]), dict(alert_days=["mon", "tue", "wed", "thu"]),
+                                 dict(alert_days=["sun"]), dict(interests=[""]), dict(name=" "),
+                                 dict(user_type="robot")])
+def test_onboarding_rejects_bad_answers(bad):
+    from triage import onboarding as ob
+
+    with pytest.raises(ob.OnboardingError):
+        ob.build_profile(_answers(**bad))
+
+
+def test_alert_schedule_and_brief_window():
+    from triage import onboarding as ob
+
+    mon, thu, fri, sat = date(2026, 12, 14), date(2026, 12, 17), date(2026, 12, 18), date(2026, 12, 19)
+    legacy = {"name": "SecureCo"}  # no alert_days: Friday, 7-day window as before
+    assert ob.is_due(legacy, fri) and not ob.is_due(legacy, thu) and ob.window_days(legacy, fri) == 7
+    two = {"alert_days": ["mon", "thu"]}
+    assert ob.is_due(two, mon) and ob.is_due(two, thu) and not ob.is_due(two, fri) and not ob.is_due(two, sat)
+    assert ob.window_days(two, thu) == 3 and ob.window_days(two, mon) == 4  # Fri-Mon, Tue-Thu
+    assert ob.window_days({"alert_days": ["mon", "wed", "fri"]}, fri) == 2
+
+
+def test_save_profile_never_overwrites_silently(tmp_path, monkeypatch):
+    from triage import clients
+    from triage import onboarding as ob
+
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path)
+    p = ob.build_profile(_answers())
+    path = ob.save_profile(p)
+    assert path.name == "nordwind-energy.yaml"
+    assert clients.load_clients()["nordwind-energy"]["alert_days"] == ["mon", "thu"]
+    with pytest.raises(ob.OnboardingError):
+        ob.save_profile(p)
+    ob.save_profile(p, overwrite=True)
+
+
+def test_brief_due_only_writes_one_file_per_alert_day(tmp_path, monkeypatch):
+    from triage import cli, clients, store
+    from triage import onboarding as ob
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path / "clients")
+    monkeypatch.setattr(store, "DATA", tmp_path / "data")
+    ob.save_profile(ob.build_profile(_answers()))  # Mon + Thu
+    ob.save_profile(ob.build_profile(_answers(name="Weekly Co", alert_days=["fri"])))
+    thu = date(2026, 12, 17)
+    old = item(external_id="old", title="Fetched Monday")
+    old.extra["fetched_on"] = "2026-12-14"
+    new = item(external_id="new", title="Fetched Wednesday")
+    new.extra["fetched_on"] = "2026-12-16"
+    store.save_items([old, new])
+    store.save_verdicts([{"uid": i.uid, "client": "nordwind-energy", "relevant": True, "urgency": "monitor",
+                          "reason": "r", "prompt_version": "v2"} for i in (old, new)])
+    assert cli.cmd_due(thu) == ["nordwind-energy"]
+    paths = cli.cmd_brief(thu, due_only=True)
+    assert [p.as_posix() for p in paths] == ["briefs/nordwind-energy/2026-W51-thu.md"]
+    text = paths[0].read_text()
+    assert "Fetched Wednesday" in text and "Fetched Monday" not in text  # Monday's brief already had it
+
+
+def test_onboarding_tick_boxes_replace_typing():
+    from triage import onboarding as ob
+
+    p = ob.build_profile(_answers(about="", size="Medium (50-249)", facts=["Builds or uses AI systems", "bogus"],
+                                  exclusions=["Food and agriculture", "Energy and climate"], not_interested_in=""))
+    assert p["description"] == "Company (medium size), based in Denmark. It builds or uses AI systems."
+    assert p["not_interested_in"] == "Food and agriculture."  # a picked sector can't also be excluded
+
+
 def test_ep_committees_feed_keeps_watched_committees_and_types():
     am = "def/ep-document-types/AMENDMENT_LIST"
     feed = {"data": [
@@ -451,3 +552,290 @@ def test_enisa_fetch_pages_until_window_passed(monkeypatch):
     items = enisa.fetch({**SRC, "max_pages": 5}, SINCE)
     assert calls == [None, {"page": 1}]
     assert [i.external_id for i in items] == ["firewall-market", "old-report"]
+
+
+def test_document_download_backs_off_on_rate_limit(monkeypatch):
+    """The EP file server answered 429 to 31 docx downloads in the 18 Dec run; they must be retried."""
+    from triage import doctext
+    from triage.sources import http
+
+    class Resp:
+        def __init__(self, status, body=b""):
+            self.status_code, self.headers, self.body = status, {"Retry-After": "0", "content-type": "x"}, body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.status_code)
+
+        def iter_content(self, _size):
+            yield self.body
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+    replies = [Resp(429), Resp(429), Resp(200, b"docx bytes")]
+    monkeypatch.setattr(http.requests, "get", lambda *a, **kw: replies.pop(0))
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    assert doctext._download("https://data.europarl.europa.eu/x.docx") == (b"docx bytes", "x")
+    assert replies == []
+
+
+def test_classifier_keeps_default_backend_batch_size(monkeypatch):
+    from triage import classifier
+
+    class Fake:
+        batch_size = 7
+
+        def __init__(self, system):
+            pass
+
+    monkeypatch.setitem(classifier.BACKENDS, classifier.PROVIDER, Fake)
+    assert Classifier({"name": "X"}).batch_size == 7
+
+
+def test_http_get_retries_dropped_connection(monkeypatch):
+    import requests as rq
+    from triage.sources import http
+
+    ok = SimpleNamespace(status_code=200, headers={}, raise_for_status=lambda: None)
+    replies = [rq.ConnectionError("reset"), ok]
+
+    def fake_get(*a, **kw):
+        r = replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(http.requests, "get", fake_get)
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    assert http.get("https://eur-lex.europa.eu/x", None, {}) is ok
+
+
+# ---- brief layout -------------------------------------------------------------------------------
+
+def test_short_title_drops_legal_boilerplate_and_keeps_the_subject():
+    from triage.brief import short_title
+
+    assert short_title("Proposal for a REGULATION OF THE EUROPEAN PARLIAMENT AND OF THE COUNCIL establishing rules for "
+                       "product compliance, accreditation, and market surveillance, amending Regulations (EU) No "
+                       "305/2011, (EU) 2016/425 and repealing Decision No 768/2008/EC") == \
+        "Proposal for a regulation establishing rules for product compliance, accreditation, and market surveillance"
+    assert short_title("REPORT FROM THE COMMISSION TO THE EUROPEAN PARLIAMENT AND THE COUNCIL on the implementation "
+                       "of the NIS2 Directive") == "Report on the implementation of the NIS2 Directive"
+    assert short_title("DRAFT OPINION on the proposal for a regulation of the European Parliament and of the Council "
+                       "establishing a framework of measures for strengthening Europe's cloud and AI ecosystem, and "
+                       "laying down further rules on many things that make this title very long indeed "
+                       "(Cloud and AI Development Act)") == \
+        "Draft opinion: Cloud and AI Development Act"
+    # Amending is the whole subject here, so the tail is kept and the title is cut at a word instead.
+    t = short_title("Proposal for a DIRECTIVE OF THE EUROPEAN PARLIAMENT AND OF THE COUNCIL amending Directive (EU) "
+                    "2016/943 on the protection of undisclosed know-how and business information (trade secrets) "
+                    "against their unlawful acquisition, use and disclosure")
+    assert t.startswith("Proposal for a directive amending Directive (EU) 2016/943 on the protection") and len(t) <= 142
+    assert short_title("Common incident reporting templates under the NIS2 Directive") == \
+        "Common incident reporting templates under the NIS2 Directive"
+
+
+def test_doc_type_label_spells_out_have_your_say_codes():
+    from triage.brief import doc_type_label
+
+    assert doc_type_label("Have Your Say – draft act (REG_IMPL)") == "Have Your Say – draft act (implementing regulation)"
+    assert doc_type_label("Have Your Say – opc launched (PROP_REG)") == \
+        "Have Your Say – public consultation launched (proposed regulation)"
+
+
+def _v(urgency="monitor", relevant=True, reason="r", on="2026-12-11"):
+    return {"relevant": relevant, "urgency": urgency, "reason": reason, "classified_on": on}
+
+
+def test_brief_at_a_glance_flags_deadlines_gaps_and_partial_runs():
+    today = date(2026, 12, 18)
+    new = item(external_id="new", title="New thing")
+    old = item(external_id="old", title="NIS2 templates", deadline="2026-12-22")
+    gone = item(external_id="gone", title="Closed already", deadline="2026-12-17")
+    md = render([(new, _v())], date(2026, 12, 12), today, "SecureCo",
+                {"ep_procedures": "error: HTTPError 429", "eurlex": "ok: 3 items"}, 5,
+                open_deadlines=[(old, _v("act_now")), (gone, _v("act_now"))], unclassified=3)
+    glance = md.split("## At a glance")[1].split("\n## ")[0]
+    assert "Closing soon:** [NIS2 templates]" in glance and "4 days left" in glance
+    assert "**Incomplete:** 3 of 4 documents" in glance
+    assert "**Coverage gap:** `ep_procedures`" in glance
+    assert "· 1 of 4 classified so far (duplicates merged)" in md
+    assert "## Still open from earlier briefs (1)" in md and "Closed already" not in md
+
+
+def test_brief_groups_documents_on_the_same_procedure_under_the_most_urgent():
+    report = item(external_id="A-10-1", title="REPORT on X", extra={"procedure": "2026/0011(COD)"})
+    amend = item(external_id="AM-1", title="ITRE amendments to X", extra={"procedure": "2026/0011(COD)"})
+    other = item(external_id="B-10-9", title="Unrelated")
+    md = render([(report, _v("monitor", reason="rep")), (amend, _v("this_month", reason="am")), (other, _v())],
+                date(2026, 12, 12), date(2026, 12, 18), "SecureCo", {}, 3)
+    assert "## This month (1)" in md and "## Monitor (1)" in md
+    this_month = md.split("## This month (1)")[1].split("## Monitor")[0]
+    assert this_month.index("ITRE amendments") < this_month.index("Same file: [Report on X]")
+    assert "procedure 2026/0011(COD)" in this_month
+
+
+def test_week_items_is_bounded_on_both_sides():
+    from triage.cli import _week_items
+
+    def it(day):
+        x = item(external_id=day)
+        x.extra["fetched_on"] = day
+        return x
+
+    items = {i.uid: i for i in (it("2026-12-04"), it("2026-12-05"), it("2026-12-11"), it("2026-12-18"))}
+    got = sorted(i.extra["fetched_on"] for i in _week_items(items, date(2026, 12, 11)).values())
+    assert got == ["2026-12-05", "2026-12-11"]
+
+
+def test_brief_carries_over_open_deadlines_and_late_items(tmp_path, monkeypatch):
+    """End to end on files: a consultation fetched two weeks ago comes back while open; a document a
+    previous run could not classify shows up in the brief of the run that classified it."""
+    import json as _json
+
+    from triage import cli, clients, store
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(store, "DATA", tmp_path / "data")
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path / "clients")
+    clients.CLIENTS.mkdir()
+    (clients.CLIENTS / "secureco.yaml").write_text("name: SecureCo\n", encoding="utf-8")
+    consult = item(external_id="hys", title="NIS2 incident templates", deadline="2026-12-22",
+                   url="https://ec.europa.eu/x")
+    consult.extra["fetched_on"] = "2026-12-04"
+    late = item(external_id="late", title="Left over from last run")
+    late.extra["fetched_on"] = "2026-12-10"
+    fresh = item(external_id="fresh", title="This week")
+    fresh.extra["fetched_on"] = "2026-12-17"
+    waiting = item(external_id="waiting", title="Not classified yet")
+    waiting.extra["fetched_on"] = "2026-12-17"
+    store.save_items([consult, late, fresh, waiting])
+    store.save_verdicts([
+        {"uid": consult.uid, "client": "secureco", **_v("act_now", reason="templates", on="2026-12-04")},
+        {"uid": late.uid, "client": "secureco", **_v("this_month", reason="late one", on="2026-12-18")},
+        {"uid": fresh.uid, "client": "secureco", **_v("monitor", relevant=False, on="2026-12-18")},
+    ])
+    (tmp_path / "data" / "last_fetch.json").write_text(_json.dumps({"sources": {"s": "ok: 2 items"}}))
+    [path] = cli.cmd_brief(date(2026, 12, 18), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "## Still open from earlier briefs (1)" in md and "NIS2 incident templates" in md
+    assert "Left over from last run" in md and "classified late" in md
+    assert "**Incomplete:** 1 of" in md
+
+
+# ---- weekly run and brief on files (classify carry-over, eval isolation, backfills) -------------
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    from triage import classifier, clients, store
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(store, "DATA", tmp_path / "data")
+    monkeypatch.setattr(clients, "CLIENTS", tmp_path / "clients")
+    clients.CLIENTS.mkdir()
+    (clients.CLIENTS / "secureco.yaml").write_text("name: SecureCo\n", encoding="utf-8")
+    calls = []
+
+    class Fake:
+        batch_size = 10
+
+        def __init__(self, system):
+            pass
+
+        def batch(self, users):
+            calls.append(len(users))
+            return [Verdict(relevant=True, urgency="monitor", reason="new verdict") for _ in users]
+
+    monkeypatch.setitem(classifier.BACKENDS, classifier.PROVIDER, Fake)
+    return SimpleNamespace(store=store, calls=calls)
+
+
+def _fetched(day, **kw):
+    it = item(**kw)
+    it.extra["fetched_on"] = day
+    return it
+
+
+def _motion(ext, day, joint=False):
+    return _fetched(day, source_id="ep_procedures", external_id=ext, title="MOTION FOR A RESOLUTION on X",
+                    doc_type="European Parliament – " + ("joint " if joint else "") + "motion for a resolution")
+
+
+def test_classify_keeps_verdicts_from_older_prompts_and_copies_to_new_duplicates(repo):
+    from triage import cli
+
+    old = _fetched("2026-12-11", external_id="old")
+    first, later = _motion("B10-0001", "2026-12-11"), _motion("B10-0002", "2026-12-17", joint=True)
+    repo.store.save_items([old, first, later])
+    repo.store.save_verdicts([
+        {"uid": old.uid, "client": "secureco", "prompt_version": "v1", **_v("this_month", reason="v1 said so")},
+        {"uid": first.uid, "client": "secureco", "prompt_version": "v2", **_v("this_month", reason="shown last week")},
+    ])
+    assert cli.cmd_classify(date(2026, 12, 18)) == 0
+    assert repo.calls == []  # nothing new to judge: no model call
+    verdicts = repo.store.load_client_verdicts("secureco")
+    assert verdicts[old.uid]["reason"] == "v1 said so"
+    assert verdicts[first.uid]["reason"] == "shown last week"  # not overwritten by the new joint motion
+    assert verdicts[later.uid]["duplicate_of"] == first.uid and verdicts[later.uid]["reason"] == "shown last week"
+
+
+def test_eval_rows_are_tagged_and_never_reach_the_brief(repo, monkeypatch):
+    from triage import cli
+
+    it = _fetched("2026-12-17", external_id="lab")
+    repo.store.save_items([it])
+    repo.store.save_verdicts([{"uid": it.uid, "client": "secureco", "prompt_version": "v1",
+                               **_v("monitor", relevant=False, reason="production", on="2026-12-17")}])
+    monkeypatch.setattr(cli, "load_labels", lambda: {it.uid: {}})
+    cli.cmd_classify(date(2026, 12, 18), eval_items=True)
+    rows = [r for r in repo.store._read_jsonl(repo.store.DATA / "verdicts.jsonl") if r.get("eval")]
+    assert len(rows) == 1 and rows[0]["reason"] == "new verdict"
+    [path] = cli.cmd_brief(date(2026, 12, 18), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "new verdict" not in md and "Nothing new flagged relevant" in md
+
+
+def test_backfill_brief_does_not_read_later_verdicts_or_fetches(repo):
+    from triage import cli
+
+    week = _fetched("2026-12-10", external_id="w", title="This week item")
+    future = _fetched("2026-12-17", external_id="f", title="Future consultation", deadline="2027-01-30")
+    repo.store.save_items([week, future])
+    repo.store.save_verdicts([
+        {"uid": week.uid, "client": "secureco", **_v("monitor", relevant=False, reason="first", on="2026-12-10")},
+        {"uid": week.uid, "client": "secureco", **_v("act_now", reason="rewritten later", on="2026-12-17")},
+        {"uid": future.uid, "client": "secureco", **_v("act_now", reason="later", on="2026-12-17")},
+    ])
+    [path] = cli.cmd_brief(date(2026, 12, 11), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "rewritten later" not in md and "Future consultation" not in md
+
+
+def test_late_item_classified_on_another_day_reaches_the_next_brief(repo):
+    from triage import cli
+
+    it = _fetched("2026-12-04", external_id="late", title="Left over")
+    repo.store.save_items([it])
+    repo.store.save_verdicts([{"uid": it.uid, "client": "secureco",
+                               **_v("this_month", reason="judged on a Monday", on="2026-12-14")}])
+    [path] = cli.cmd_brief(date(2026, 12, 18), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "Left over" in md and "classified late" in md
+
+
+def test_brief_uses_the_judged_member_of_a_duplicate_group(repo):
+    from triage import cli
+
+    judged, joint = _motion("B10-0001", "2026-12-15"), _motion("RC-B10-0001", "2026-12-17", joint=True)
+    repo.store.save_items([judged, joint])
+    repo.store.save_verdicts([{"uid": judged.uid, "client": "secureco", **_v("monitor", reason="judged", on="2026-12-15")}])
+    [path] = cli.cmd_brief(date(2026, 12, 18), "secureco")
+    md = path.read_text(encoding="utf-8")
+    assert "judged" in md and "Incomplete" not in md and "2 versions tabled" in md

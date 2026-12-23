@@ -55,12 +55,33 @@ def save_texts(rows: list[dict]) -> None:
     _append_jsonl(DATA / "texts.jsonl", rows)
 
 
-def load_client_verdicts(client: str, prompt_version: str | None = None) -> dict[str, dict]:
-    """Latest verdict per item uid for one client (optionally one prompt version only)."""
-    out = {}
+def _client_rows(client: str, until: str | None, skip_eval: bool):
     for r in _read_jsonl(DATA / "verdicts.jsonl"):
         if r.get("client", DEFAULT_CLIENT) != client:
             continue
+        if until and (r.get("classified_on") or "") > until:  # --date backfills must not read the future
+            continue
+        if skip_eval and r.get("eval"):  # eval re-runs (any provider) never feed a client's brief
+            continue
+        yield r
+
+
+def first_classified(client: str, until: str | None = None) -> dict[str, str]:
+    """uid -> date of the first (non-eval) verdict for this client, to spot documents classified
+    after the brief that should have carried them (a previous run fell short)."""
+    out: dict[str, str] = {}
+    for r in _client_rows(client, until, skip_eval=True):
+        if r.get("classified_on"):
+            out[r["uid"]] = min(out.get(r["uid"], r["classified_on"]), r["classified_on"])
+    return out
+
+
+def load_client_verdicts(client: str, prompt_version: str | None = None, until: str | None = None,
+                         skip_eval: bool = False) -> dict[str, dict]:
+    """Latest verdict per item uid for one client (optionally one prompt version only, only verdicts
+    written up to a date, or without eval re-runs)."""
+    out = {}
+    for r in _client_rows(client, until, skip_eval):
         if prompt_version and r.get("prompt_version") != prompt_version:
             continue
         out[r["uid"]] = r

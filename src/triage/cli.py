@@ -4,6 +4,8 @@
   python -m triage.cli texts          # download a bounded excerpt of each new document (data/texts.jsonl)
   python -m triage.cli classify       # LLM verdicts per client for this week's items (Claude subscription, Anthropic API or free Gemini tier)
   python -m triage.cli brief          # write briefs/<client>/YYYY-Www.md
+  python -m triage.cli brief --due-only   # only clients whose alert day is today (what the scheduled job runs)
+  python -m triage.cli due            # list clients whose alert day is today (the job skips the run if none)
   python -m triage.cli run            # fetch + texts + classify + brief (what the weekly job runs)
   python -m triage.cli new-client company.pdf   # draft config/clients/<name>.yaml from an annual report or client brief
   python -m triage.cli label-sheet --sample 100   # blind sheet eval/labels.xlsx for hand labelling
@@ -27,10 +29,14 @@ from .brief import render
 from .clients import load_clients
 from .dedupe import canonical_map
 from .evaluate import LABELS, load_labels, score
+from .onboarding import DAYS, alert_days, is_due, window_days
 from .sources import fetch_all
 
 log = logging.getLogger("triage")
 CONFIG = Path("config")
+# classify looks back further than one brief window, so documents a run could not classify
+# (model quota, outage, time limit) are picked up by the next run instead of being dropped.
+CLASSIFY_DAYS = 14
 
 
 def _yaml(name: str) -> dict:
@@ -65,9 +71,8 @@ def cmd_texts(today: date, uids: set[str] | None = None) -> int:
 
     items = store.load_items()
     have = store.load_texts()
-    week_start = (today - timedelta(days=6)).isoformat()
-    todo = [it for uid, it in items.items() if uid not in have
-            and (uid in uids if uids is not None else (it.extra.get("fetched_on") or "") >= week_start)]
+    pool = {u: items[u] for u in uids if u in items} if uids is not None else _week_items(items, today)
+    todo = [it for uid, it in pool.items() if uid not in have]
     rows, failed = [], 0
     for n, it in enumerate(todo, 1):
         try:
@@ -87,9 +92,21 @@ def cmd_texts(today: date, uids: set[str] | None = None) -> int:
     return len(todo)
 
 
-def _week_items(items: dict, today: date) -> dict:
-    week_start = (today - timedelta(days=6)).isoformat()
-    return {uid: it for uid, it in items.items() if (it.extra.get("fetched_on") or "") >= week_start}
+def _week_items(items: dict, today: date, days: int = 7) -> dict:
+    """Items fetched in the `days` days ending today (bounded above too, so --date backfills
+    do not pick up documents fetched after that date)."""
+    week_start, end = (today - timedelta(days=days - 1)).isoformat(), today.isoformat()
+    return {uid: it for uid, it in items.items() if week_start <= (it.extra.get("fetched_on") or "") <= end}
+
+
+def _groups(pool: dict) -> dict[str, list[str]]:
+    """Representative uid -> all uids in its duplicate group (representative first)."""
+    groups: dict[str, list[str]] = {}
+    for uid, rep in canonical_map(list(pool.values())).items():
+        groups.setdefault(rep, [rep])
+        if uid != rep:
+            groups[rep].append(uid)
+    return groups
 
 
 def cmd_classify(today: date, limit: int | None = None, client: str | None = None, eval_items: bool = False) -> int:
@@ -102,15 +119,26 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
         pool = {uid: all_items[uid] for uid in load_labels() if uid in all_items}
         clients = load_clients(client or store.DEFAULT_CLIENT)
     else:
-        pool = _week_items(all_items, today)
+        pool = _week_items(all_items, today, CLASSIFY_DAYS)
         clients = load_clients(client)
     texts = {uid: r["text"] for uid, r in store.load_texts().items() if r.get("text")}
-    canon = canonical_map(list(pool.values()))
+    groups = _groups(pool)
     total = 0
     for cid, profile in clients.items():
-        verdicts = store.load_client_verdicts(cid, PROMPT_VERSION)
-        todo = [all_items[u] for u in dict.fromkeys(canon[uid] for uid in pool)
-                if u not in verdicts]
+        # A weekly run classifies only documents with no verdict at all: the lookback is 14 days, and
+        # a document already judged (by any prompt version) keeps the verdict its brief showed.
+        # An eval run re-classifies every labelled item that has no verdict from the current prompt.
+        verdicts = store.load_client_verdicts(cid, PROMPT_VERSION if eval_items else None,
+                                              skip_eval=not eval_items)
+        todo, copied = [], []
+        for rep, members in groups.items():
+            judged = next((m for m in members if m in verdicts), None)
+            if judged is None:
+                todo.append(all_items[rep])
+            elif not eval_items:  # a new duplicate of an already judged document: copy, no model call
+                copied += [{**verdicts[judged], "uid": m, "duplicate_of": judged, "classified_on": today.isoformat()}
+                           for m in members if m not in verdicts]
+        store.save_verdicts(copied)
         if limit:
             todo = todo[:limit]
         log.info("Client %s: %d documents to classify (%d with text)", cid, len(todo),
@@ -128,16 +156,22 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
                 log.warning("Batch of %d skipped (%s); it will be retried next run.", len(chunk), e)
                 failed_batches += 1
                 if failed_batches >= 3:
-                    raise
+                    # Stop, but do not crash: the brief step still runs with what was classified.
+                    log.warning("Provider failed 3 batches. Stopping after %d items; the rest will be "
+                                "classified next run.", done)
+                    break
                 continue
             rows = []
             for it, v in zip(chunk, got):
                 if v is None:
                     continue
                 row = verdict_row(it, v, today, cid, it.uid in texts)
+                if eval_items:
+                    row["eval"] = True
                 rows.append(row)
-                for dup in (u for u, c in canon.items() if c == it.uid and u != it.uid):
-                    rows.append({**row, "uid": dup, "duplicate_of": it.uid})
+                for dup in groups[it.uid][1:]:
+                    if eval_items or dup not in verdicts:  # never overwrite a verdict a brief already showed
+                        rows.append({**row, "uid": dup, "duplicate_of": it.uid})
             store.save_verdicts(rows)
             done += len(chunk)
             log.info("Client %s: classified %d/%d", cid, done, len(todo))
@@ -145,24 +179,51 @@ def cmd_classify(today: date, limit: int | None = None, client: str | None = Non
     return total
 
 
-def cmd_brief(today: date, client: str | None = None) -> list[Path]:
-    week_start = today - timedelta(days=6)
-    items = _week_items(store.load_items(), today)
-    canon = canonical_map(list(items.values()))
-    variants: dict[str, int] = {}
-    for uid, c in canon.items():
-        variants[c] = variants.get(c, 0) + 1
+def cmd_due(today: date) -> list[str]:
+    """Client ids whose alert day is today. Printed one per line for the workflow."""
+    due = [cid for cid, p in load_clients().items() if is_due(p, today)]
+    print("\n".join(due))
+    return due
+
+
+def cmd_brief(today: date, client: str | None = None, due_only: bool = False) -> list[Path]:
+    """One brief per client. A client with several alert days a week gets one brief per alert day,
+    covering the days since its previous one; with a single day it covers the last 7 days."""
+    all_items = store.load_items()
     status_path = Path("data/last_fetch.json")
-    status = json.loads(status_path.read_text())["sources"] if status_path.exists() else {}
+    status = json.loads(status_path.read_text(encoding="utf-8"))["sources"] if status_path.exists() else {}
     iso = today.isocalendar()
     paths = []
     for cid, profile in load_clients(client).items():
-        verdicts = store.load_client_verdicts(cid)
-        window = [(it, verdicts[uid]) for uid, it in items.items() if uid in verdicts and canon[uid] == uid]
-        path = Path("briefs") / cid / f"{iso.year}-W{iso.week:02d}.md"
+        if due_only and not is_due(profile, today):
+            continue
+        days = window_days(profile, today) if is_due(profile, today) else 7
+        start, end = (today - timedelta(days=days - 1)).isoformat(), today.isoformat()
+        items = _week_items(all_items, today, days)
+        verdicts = store.load_client_verdicts(cid, until=end, skip_eval=True)
+        first = store.first_classified(cid, until=end)
+        # Fetched before this window but first classified in it, because an earlier run fell short.
+        late = {uid for uid, d in first.items()
+                if d >= start and uid in all_items and (all_items[uid].extra.get("fetched_on") or "") < start}
+        pool = {**items, **{uid: all_items[uid] for uid in late}}
+        window, variants, unclassified = [], {}, 0
+        for rep, members in _groups(pool).items():
+            shown = rep if rep in verdicts else next((m for m in members if m in verdicts), None)
+            if shown is None:
+                unclassified += 1
+                continue
+            window.append((all_items[shown], verdicts[shown]))
+            variants[shown] = len(members)
+        open_deadlines = [(all_items[uid], v) for uid, v in verdicts.items()
+                          if v["relevant"] and uid in all_items and uid not in pool and not v.get("duplicate_of")
+                          and (all_items[uid].deadline or "") >= end
+                          and (all_items[uid].extra.get("fetched_on") or "") <= end]
+        suffix = f"-{DAYS[today.weekday()]}" if len(alert_days(profile)) > 1 and is_due(profile, today) else ""
+        path = Path("briefs") / cid / f"{iso.year}-W{iso.week:02d}{suffix}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(render(window, week_start, today, profile["name"], status, len(items), variants),
-                        encoding="utf-8")
+        path.write_text(render(window, today - timedelta(days=days - 1), today, profile["name"], status,
+                               len(items), variants, open_deadlines=open_deadlines,
+                               unclassified=unclassified, late=late), encoding="utf-8")
         log.info("Wrote %s", path)
         paths.append(path)
     return paths
@@ -218,9 +279,10 @@ def cmd_eval(today: date, prompt_version: str | None = None, labels_path: str | 
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="triage")
-    p.add_argument("command", choices=["fetch", "texts", "classify", "brief", "run", "new-client", "label-sheet", "eval"])
+    p.add_argument("command", choices=["fetch", "texts", "classify", "brief", "due", "run", "new-client", "label-sheet", "eval"])
     p.add_argument("path", nargs="?", help="new-client: PDF (or .txt/.md) about the client")
     p.add_argument("--client", help="Only this client id (file name in config/clients/, without .yaml)")
+    p.add_argument("--due-only", action="store_true", help="brief: only clients whose alert day is today")
     p.add_argument("--eval-items", action="store_true", help="classify: only the items labelled in eval/labels.xlsx")
     p.add_argument("--prompt-version", help="eval: score only verdicts from this prompt version (v1 = title only)")
     p.add_argument("--labels", help="eval: another label file, e.g. eval/labels_blind_v1.xlsx")
@@ -238,7 +300,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.command == "classify":
         cmd_classify(today, a.limit, a.client, a.eval_items)
     elif a.command == "brief":
-        cmd_brief(today, a.client)
+        cmd_brief(today, a.client, a.due_only)
+    elif a.command == "due":
+        cmd_due(today)
     elif a.command == "run":
         cmd_fetch(today, a.lookback_days)
         cmd_texts(today)
