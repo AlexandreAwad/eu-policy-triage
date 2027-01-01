@@ -1,14 +1,14 @@
 {
-  "date": "2026-12-25",
-  "since": "2026-12-18",
+  "date": "2027-01-01",
+  "since": "2026-12-25",
   "sources": {
-    "eurlex_preparatory": "ok: 0 items",
-    "have_your_say": "ok: 37 items",
-    "ep_procedures": "ok: 20 items",
-    "ep_committees": "ok: 0 items",
+    "eurlex_preparatory": "error: ReadTimeout: HTTPSConnectionPool(host='publications.europa.eu', port=443): Read timed out. (read timeout=60)",
+    "have_your_say": "ok: 36 items",
+    "ep_procedures": "error: HTTPError: 503 Server Error: Service Temporarily Unavailable for url: https://data.europarl.europa.eu/api/v2/documents/feed?format=application%2Fld%2Bjson&timeframe=one-week&offset=0&limit=500",
+    "ep_committees": "error: HTTPError: 503 Server Error: Service Temporarily Unavailable for url: https://data.europarl.europa.eu/api/v2/documents/feed?format=application%2Fld%2Bjson&timeframe=one-week&offset=0&limit=500",
     "enisa_publications": "ok: 0 items"
   },
-  "fetched": 57,
+  "fetched": 36,
   "dropped_not_allowlisted": 0,
-  "new": 14
+  "new": 0
 }
